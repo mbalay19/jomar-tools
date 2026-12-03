@@ -2,6 +2,7 @@
 //! registro. Todo el `unsafe` del proyecto está en este directorio.
 
 mod consola;
+mod discos;
 mod elevacion;
 mod registro;
 mod seguridad;
@@ -23,6 +24,7 @@ use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::core::{PCWSTR, PWSTR};
 
 pub use consola::{IconoConsola, poner_icono_consola};
+pub use discos::{discos_fisicos, fiabilidad_discos};
 pub use elevacion::{elevacion, esta_elevado, relanzar_elevado};
 pub use seguridad::{
     actualizaciones, antivirus, bitlocker, defender, firewall, seguridad_sistema, tpm,
@@ -336,5 +338,14 @@ mod tests {
         // Sin elevación deben responder «requiere administrador», no fallar.
         responde(&bitlocker());
         responde(&tpm());
+    }
+
+    #[test]
+    fn discos_fisicos_y_su_fiabilidad() {
+        let discos = discos_fisicos().expect("discos físicos");
+        assert!(!discos.is_empty());
+        assert!(discos.iter().all(|d| !d.nombre.is_empty() && d.tamano > 0));
+        // Sin elevación, «requiere administrador»; nunca un fallo.
+        responde(&fiabilidad_discos());
     }
 }

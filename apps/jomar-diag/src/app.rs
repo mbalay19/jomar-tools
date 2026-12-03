@@ -619,9 +619,9 @@ pub(crate) mod pruebas {
     use jomar_core::error::ErrorSonda;
     use jomar_core::probe::Probe;
     use jomar_core::types::{
-        Actualizacion, Antivirus, Conexion, Defender, EstadoAd, MiembroGrupo, Perfil,
-        PerfilFirewall, SeguridadSistema, Sesion, TipoEntra, Tpm, Union, UnionEntra, UsuarioActual,
-        UsuarioLocal, VolumenBitlocker,
+        Actualizacion, Antivirus, Conexion, Defender, DiscoFisico, EstadoAd, FiabilidadDisco,
+        MiembroGrupo, Perfil, PerfilFirewall, SaludDisco, SeguridadSistema, Sesion, TipoEntra, Tpm,
+        Union, UnionEntra, UsuarioActual, UsuarioLocal, VolumenBitlocker,
     };
 
     use super::*;
@@ -930,6 +930,44 @@ pub(crate) mod pruebas {
                     id: "KB5031356".into(),
                     descripcion: "Security Update".into(),
                     instalada_el: "2026-11-26".into(),
+                }]),
+            ),
+            fija(
+                id::DISCOS_FISICOS,
+                Datos::DiscosFisicos(vec![
+                    DiscoFisico {
+                        id: "0".into(),
+                        nombre: "Samsung SSD 980".into(),
+                        tipo: "SSD".into(),
+                        bus: "NVMe".into(),
+                        tamano: 500 * GB,
+                        serie: "S64DNX0R".into(),
+                        firmware: "2B4QFXO7".into(),
+                        salud: SaludDisco::Sano,
+                        estado: "correcto".into(),
+                    },
+                    DiscoFisico {
+                        id: "1".into(),
+                        nombre: "WDC WD10EZEX".into(),
+                        tipo: "HDD".into(),
+                        bus: "SATA".into(),
+                        tamano: 1000 * GB,
+                        serie: String::new(),
+                        firmware: String::new(),
+                        salud: SaludDisco::Aviso,
+                        estado: "fallo previsto".into(),
+                    },
+                ]),
+            ),
+            fija(
+                id::FIABILIDAD_DISCOS,
+                Datos::FiabilidadDiscos(vec![FiabilidadDisco {
+                    id: "0".into(),
+                    temperatura_c: Some(41),
+                    desgaste_pct: Some(3),
+                    horas_encendido: Some(5120),
+                    errores_lectura: Some(0),
+                    errores_escritura: Some(0),
                 }]),
             ),
         ]

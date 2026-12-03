@@ -4,8 +4,9 @@
 
 use crate::error::ErrorSonda;
 use crate::types::{
-    Actualizacion, Antivirus, Defender, Elevacion, MiembroGrupo, Perfil, PerfilFirewall,
-    SeguridadSistema, Sesion, Tpm, Union, UsuarioActual, UsuarioLocal, VolumenBitlocker,
+    Actualizacion, Antivirus, Defender, DiscoFisico, Elevacion, FiabilidadDisco, MiembroGrupo,
+    Perfil, PerfilFirewall, SeguridadSistema, Sesion, Tpm, Union, UsuarioActual, UsuarioLocal,
+    VolumenBitlocker,
 };
 
 fn no_disponible<T>() -> Result<T, ErrorSonda> {
@@ -82,6 +83,14 @@ pub fn tpm() -> Result<Tpm, ErrorSonda> {
 }
 
 pub fn actualizaciones() -> Result<Vec<Actualizacion>, ErrorSonda> {
+    no_disponible()
+}
+
+pub fn discos_fisicos() -> Result<Vec<DiscoFisico>, ErrorSonda> {
+    no_disponible()
+}
+
+pub fn fiabilidad_discos() -> Result<Vec<FiabilidadDisco>, ErrorSonda> {
     no_disponible()
 }
 

@@ -133,6 +133,65 @@ pub fn tipo_volumen_bitlocker(valor: Option<i64>) -> &'static str {
     }
 }
 
+/// Tipo de soporte de un disco físico (`MSFT_PhysicalDisk.MediaType`).
+pub fn tipo_medio(valor: Option<i64>) -> &'static str {
+    match valor {
+        Some(3) => "HDD",
+        Some(4) => "SSD",
+        Some(5) => "memoria persistente",
+        _ => "tipo desconocido",
+    }
+}
+
+/// Bus por el que se conecta un disco (`MSFT_PhysicalDisk.BusType`).
+pub fn tipo_bus(valor: Option<i64>) -> &'static str {
+    match valor {
+        Some(1) => "SCSI",
+        Some(2) => "ATAPI",
+        Some(3) => "ATA",
+        Some(4) => "IEEE 1394",
+        Some(5) => "SSA",
+        Some(6) => "Fibre Channel",
+        Some(7) => "USB",
+        Some(8) => "RAID",
+        Some(9) => "iSCSI",
+        Some(10) => "SAS",
+        Some(11) => "SATA",
+        Some(12) => "SD",
+        Some(13) => "MMC",
+        Some(14 | 15) => "virtual",
+        Some(16) => "espacios de almacenamiento",
+        Some(17) => "NVMe",
+        Some(18) => "SCM",
+        Some(19) => "UFS",
+        _ => "bus desconocido",
+    }
+}
+
+/// Estado operativo de un disco (`MSFT_PhysicalDisk.OperationalStatus`).
+pub fn estado_operativo_disco(valor: i64) -> &'static str {
+    match valor {
+        2 => "correcto",
+        3 => "degradado",
+        4 => "sobrecargado",
+        5 => "fallo previsto",
+        6 => "error",
+        7 => "error irrecuperable",
+        8 => "arrancando",
+        9 => "deteniéndose",
+        10 => "detenido",
+        11 => "en servicio",
+        12 => "sin contacto",
+        13 => "comunicación perdida",
+        0xD010 => "en línea",
+        0xD011 => "no preparado",
+        0xD012 => "sin soporte",
+        0xD013 => "sin conexión",
+        0xD014 => "soporte defectuoso",
+        _ => "estado desconocido",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,6 +266,21 @@ mod tests {
         assert_eq!(fecha_actualizacion("26/11/2026"), "26/11/2026");
         assert_eq!(fecha_actualizacion("20261126"), "20261126");
         assert_eq!(fecha_actualizacion(""), "");
+    }
+
+    #[test]
+    fn textos_de_discos_fisicos() {
+        assert_eq!(tipo_medio(Some(4)), "SSD");
+        assert_eq!(tipo_medio(Some(3)), "HDD");
+        assert_eq!(tipo_medio(Some(0)), "tipo desconocido");
+        assert_eq!(tipo_bus(Some(17)), "NVMe");
+        assert_eq!(tipo_bus(Some(11)), "SATA");
+        assert_eq!(tipo_bus(Some(7)), "USB");
+        assert_eq!(tipo_bus(None), "bus desconocido");
+        assert_eq!(estado_operativo_disco(2), "correcto");
+        assert_eq!(estado_operativo_disco(5), "fallo previsto");
+        assert_eq!(estado_operativo_disco(0xD010), "en línea");
+        assert_eq!(estado_operativo_disco(999), "estado desconocido");
     }
 
     #[test]

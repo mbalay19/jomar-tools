@@ -266,6 +266,77 @@ pub struct Actualizacion {
     pub instalada_el: String,
 }
 
+// ---------------------------------------------------------------------------
+// Discos físicos
+// ---------------------------------------------------------------------------
+
+/// Salud de un disco físico según Windows (`HealthStatus`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SaludDisco {
+    Sano,
+    /// Windows prevé un fallo o ha visto errores: conviene sustituirlo.
+    Aviso,
+    Malo,
+    Desconocida,
+}
+
+impl SaludDisco {
+    /// Interpreta `MSFT_PhysicalDisk.HealthStatus`.
+    pub fn de_codigo(codigo: Option<i64>) -> Self {
+        match codigo {
+            Some(0) => Self::Sano,
+            Some(1) => Self::Aviso,
+            Some(2) => Self::Malo,
+            _ => Self::Desconocida,
+        }
+    }
+
+    pub fn texto(self) -> &'static str {
+        match self {
+            Self::Sano => "sano",
+            Self::Aviso => "con avisos",
+            Self::Malo => "en mal estado",
+            Self::Desconocida => "salud desconocida",
+        }
+    }
+
+    /// `true` si Windows ha detectado un problema (no si simplemente no
+    /// sabe decir nada del disco, como pasa con algunos USB).
+    pub fn con_problemas(self) -> bool {
+        matches!(self, Self::Aviso | Self::Malo)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoFisico {
+    /// Identificador de Windows; enlaza con [`FiabilidadDisco::id`].
+    pub id: String,
+    pub nombre: String,
+    /// «SSD», «HDD»… o «tipo desconocido».
+    pub tipo: String,
+    /// «NVMe», «SATA», «USB»…
+    pub bus: String,
+    pub tamano: u64,
+    pub serie: String,
+    pub firmware: String,
+    pub salud: SaludDisco,
+    /// Estado operativo («correcto», «fallo previsto»…).
+    pub estado: String,
+}
+
+/// Contadores de fiabilidad de un disco. Cada uno es opcional porque no
+/// todos los discos los ofrecen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FiabilidadDisco {
+    pub id: String,
+    pub temperatura_c: Option<u32>,
+    /// Vida consumida de un SSD, en tanto por ciento.
+    pub desgaste_pct: Option<u32>,
+    pub horas_encendido: Option<u64>,
+    pub errores_lectura: Option<u64>,
+    pub errores_escritura: Option<u64>,
+}
+
 /// Tipo de token del proceso, según `TokenElevationType`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TipoElevacion {
@@ -362,6 +433,18 @@ mod tests {
                 tipo: TipoElevacion::Desconocido
             }
         );
+    }
+
+    #[test]
+    fn salud_de_un_disco_desde_el_codigo_de_windows() {
+        assert_eq!(SaludDisco::de_codigo(Some(0)), SaludDisco::Sano);
+        assert_eq!(SaludDisco::de_codigo(Some(1)), SaludDisco::Aviso);
+        assert_eq!(SaludDisco::de_codigo(Some(2)), SaludDisco::Malo);
+        assert_eq!(SaludDisco::de_codigo(Some(5)), SaludDisco::Desconocida);
+        assert_eq!(SaludDisco::de_codigo(None), SaludDisco::Desconocida);
+        assert!(SaludDisco::Aviso.con_problemas() && SaludDisco::Malo.con_problemas());
+        // No saber no es un problema: no debe disparar una alerta.
+        assert!(!SaludDisco::Sano.con_problemas() && !SaludDisco::Desconocida.con_problemas());
     }
 
     fn entra(tipo: TipoEntra, tenant: &str) -> UnionEntra {

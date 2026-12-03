@@ -590,6 +590,58 @@ mod tests {
     }
 
     #[test]
+    fn discos_muestra_la_salud_fisica_y_la_fiabilidad() {
+        let texto = seccion_de_ejemplo(Seccion::Discos);
+        for esperado in [
+            "√ sano",
+            "Samsung SSD 980",
+            "SSD · NVMe",
+            "41 °C",
+            "desgaste 3 %",
+            "5120 h encendido",
+            "! con avisos",
+            "WDC WD10EZEX",
+            "estado: fallo previsto",
+        ] {
+            assert!(texto.contains(esperado), "falta «{esperado}» en:\n{texto}");
+        }
+        let texto = seccion_de_ejemplo(Seccion::Resumen);
+        assert!(
+            texto.contains("Disco físico con problemas: WDC WD10EZEX (con avisos)"),
+            "{texto}"
+        );
+    }
+
+    #[test]
+    fn sin_elevacion_la_fiabilidad_de_los_discos_pide_administrador() {
+        let sondas = crate::app::pruebas::sondas_de_ejemplo()
+            .into_iter()
+            .map(|sonda| -> crate::sondas::Sonda {
+                if sonda.id() == id::FIABILIDAD_DISCOS {
+                    Arc::new(SondaFija {
+                        id: id::FIABILIDAD_DISCOS,
+                        respuesta: Err(ErrorSonda::RequiereAdmin),
+                    })
+                } else {
+                    sonda
+                }
+            })
+            .collect();
+        let (mut app, _rx) = app_con_sondas(sondas);
+        app.lanzar_sondas();
+        assert!(app.esperar_sondas(Duration::from_secs(10)));
+        app.seccion = Seccion::Discos;
+        let texto = pintar(&mut app, 140, 90);
+        // Los discos se listan igual; solo faltan los contadores.
+        assert!(texto.contains("Samsung SSD 980"), "{texto}");
+        assert!(
+            texto.contains("Temperatura, desgaste y horas de uso: requiere administrador"),
+            "{texto}"
+        );
+        assert!(!texto.contains("error:"), "{texto}");
+    }
+
+    #[test]
     fn sin_elevacion_bitlocker_y_tpm_piden_administrador() {
         use jomar_core::error::ErrorSonda;
 

@@ -149,6 +149,13 @@ pub fn entrada_alertas(app: &App, vivo: &Instantanea) -> EntradaAlertas {
     if let Some(Datos::SeguridadSistema(s)) = app.datos(id::SEGURIDAD_SISTEMA).as_deref() {
         entrada.reinicio_pendiente = Some(s.reinicio_pendiente);
     }
+    if let Some(Datos::DiscosFisicos(discos)) = app.datos(id::DISCOS_FISICOS).as_deref() {
+        entrada.discos_no_sanos = discos
+            .iter()
+            .filter(|d| d.salud.con_problemas())
+            .map(|d| format!("{} ({})", d.nombre, d.salud.texto()))
+            .collect();
+    }
     if let Some(Datos::Bitlocker(volumenes)) = app.datos(id::BITLOCKER).as_deref() {
         entrada.bitlocker_apagado = volumenes
             .iter()

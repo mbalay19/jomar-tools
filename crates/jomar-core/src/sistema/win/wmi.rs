@@ -23,6 +23,7 @@ pub const CENTRO_SEGURIDAD: &str = r"ROOT\SecurityCenter2";
 pub const RED: &str = r"ROOT\StandardCimv2";
 pub const BITLOCKER: &str = r"ROOT\CIMV2\Security\MicrosoftVolumeEncryption";
 pub const TPM: &str = r"ROOT\CIMV2\Security\MicrosoftTpm";
+pub const ALMACENAMIENTO: &str = r"ROOT\Microsoft\Windows\Storage";
 
 pub type Fila = HashMap<String, Variant>;
 
@@ -129,6 +130,23 @@ pub fn entero(fila: &Fila, propiedad: &str) -> Option<i64> {
     entero_de(fila.get(propiedad)?)
 }
 
+/// Elementos de una propiedad que es una matriz. Una propiedad ausente,
+/// nula o que no es una matriz da una lista vacía.
+fn elementos<'a>(fila: &'a Fila, propiedad: &str) -> &'a [Variant] {
+    match fila.get(propiedad) {
+        Some(Variant::Array(elementos)) => elementos,
+        _ => &[],
+    }
+}
+
+/// Enteros de una propiedad matriz (los elementos no numéricos se omiten).
+pub fn enteros(fila: &Fila, propiedad: &str) -> Vec<i64> {
+    elementos(fila, propiedad)
+        .iter()
+        .filter_map(entero_de)
+        .collect()
+}
+
 /// Booleano de una propiedad (acepta también enteros 0/1).
 pub fn booleano(fila: &Fila, propiedad: &str) -> Option<bool> {
     match fila.get(propiedad)? {
@@ -150,6 +168,10 @@ mod tests {
             ("Largo".to_owned(), Variant::String("17179869184".into())),
             ("Activo".to_owned(), Variant::Bool(true)),
             ("Marca".to_owned(), Variant::UI1(0)),
+            (
+                "Estados".to_owned(),
+                Variant::Array(vec![Variant::UI2(2), Variant::Null, Variant::UI2(5)]),
+            ),
         ])
     }
 
@@ -167,6 +189,10 @@ mod tests {
         assert_eq!(booleano(&f, "Activo"), Some(true));
         assert_eq!(booleano(&f, "Marca"), Some(false));
         assert_eq!(booleano(&f, "Nulo"), None);
+        assert_eq!(enteros(&f, "Estados"), [2, 5]);
+        // Lo que no es una matriz, o no existe, da una lista vacía.
+        assert!(enteros(&f, "Corto").is_empty());
+        assert!(enteros(&f, "NoExiste").is_empty());
     }
 
     #[test]

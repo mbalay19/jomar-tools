@@ -9,8 +9,9 @@ use jomar_core::error::ErrorSonda;
 use jomar_core::probe::{Contexto, Probe};
 use jomar_core::sistema;
 use jomar_core::types::{
-    Actualizacion, Antivirus, Conexion, Defender, MiembroGrupo, Perfil, PerfilFirewall,
-    SeguridadSistema, Sesion, Tpm, Union, UsuarioActual, UsuarioLocal, VolumenBitlocker,
+    Actualizacion, Antivirus, Conexion, Defender, DiscoFisico, FiabilidadDisco, MiembroGrupo,
+    Perfil, PerfilFirewall, SeguridadSistema, Sesion, Tpm, Union, UsuarioActual, UsuarioLocal,
+    VolumenBitlocker,
 };
 
 use crate::app::Seccion;
@@ -32,6 +33,8 @@ pub mod id {
     pub const SEGURIDAD_SISTEMA: &str = "seguridad_sistema";
     pub const TPM: &str = "tpm";
     pub const ACTUALIZACIONES: &str = "actualizaciones";
+    pub const DISCOS_FISICOS: &str = "discos_fisicos";
+    pub const FIABILIDAD_DISCOS: &str = "fiabilidad_discos";
 }
 
 /// Datos que puede devolver una sonda.
@@ -54,6 +57,8 @@ pub enum Datos {
     SeguridadSistema(SeguridadSistema),
     Tpm(Tpm),
     Actualizaciones(Vec<Actualizacion>),
+    DiscosFisicos(Vec<DiscoFisico>),
+    FiabilidadDiscos(Vec<FiabilidadDisco>),
 }
 
 pub type Sonda = Arc<dyn Probe<Datos>>;
@@ -90,6 +95,9 @@ pub fn todas(config: &Config) -> Vec<Sonda> {
         consulta(id::FIREWALL, || sistema::firewall().map(Datos::Firewall)),
         consulta(id::BITLOCKER, || sistema::bitlocker().map(Datos::Bitlocker)),
         consulta(id::ANTIVIRUS, || sistema::antivirus().map(Datos::Antivirus)),
+        consulta(id::DISCOS_FISICOS, || {
+            sistema::discos_fisicos().map(Datos::DiscosFisicos)
+        }),
         consulta(id::TPM, || sistema::tpm().map(Datos::Tpm)),
         consulta(id::USUARIO_ACTUAL, || {
             sistema::usuario_actual().map(Datos::UsuarioActual)
@@ -106,6 +114,9 @@ pub fn todas(config: &Config) -> Vec<Sonda> {
         consulta(id::ACTUALIZACIONES, || {
             sistema::actualizaciones().map(Datos::Actualizaciones)
         }),
+        consulta(id::FIABILIDAD_DISCOS, || {
+            sistema::fiabilidad_discos().map(Datos::FiabilidadDiscos)
+        }),
     ]
 }
 
@@ -118,7 +129,9 @@ pub fn de_seccion(seccion: Seccion) -> &'static [&'static str] {
             id::DEFENDER,
             id::FIREWALL,
             id::BITLOCKER,
+            id::DISCOS_FISICOS,
         ],
+        Seccion::Discos => &[id::DISCOS_FISICOS, id::FIABILIDAD_DISCOS],
         Seccion::Red => &[id::CONECTIVIDAD],
         Seccion::Dominio => &[id::UNION],
         Seccion::Usuarios => &[
