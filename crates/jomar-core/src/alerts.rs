@@ -6,6 +6,7 @@
 //! nunca genera alerta.
 
 use crate::format;
+use crate::types::Antivirus;
 
 /// Umbral de uso de RAM a partir del cual se avisa (%).
 pub const UMBRAL_RAM_PCT: f64 = 90.0;
@@ -54,6 +55,36 @@ pub struct EntradaAlertas {
     /// Volúmenes fijos sin protección de BitLocker.
     pub bitlocker_apagado: Vec<String>,
     pub dispositivos_con_error: Option<usize>,
+    /// Antivirus de terceros registrados pero desactivados; véase
+    /// [`antivirus_residuales`].
+    pub antivirus_residuales: Vec<String>,
+}
+
+/// Antivirus de terceros que siguen registrados en el Centro de seguridad
+/// pero están desactivados mientras otro protege el equipo. Suele ser lo
+/// que deja una versión de prueba preinstalada que se desinstaló a medias,
+/// y a veces estorba a Defender o a las actualizaciones.
+///
+/// Si no hay ningún antivirus activado no se habla de restos: ese es otro
+/// problema, más grave, y tiene su propia alerta.
+pub fn antivirus_residuales(registrados: &[Antivirus]) -> Vec<String> {
+    if !registrados.iter().any(|a| a.activado) {
+        return Vec::new();
+    }
+    registrados
+        .iter()
+        .filter(|a| !a.activado && !a.nombre.to_lowercase().contains("defender"))
+        .map(|a| a.nombre.clone())
+        .collect()
+}
+
+/// Texto de la alerta de antivirus residuales.
+pub fn texto_antivirus_residuales(nombres: &[String]) -> String {
+    format!(
+        "Antivirus de terceros registrado pero desactivado: posibles restos de una \
+         instalación anterior ({})",
+        nombres.join(", ")
+    )
 }
 
 /// Devuelve las alertas activas, con las críticas primero.
@@ -128,6 +159,12 @@ pub fn evaluar(e: &EntradaAlertas) -> Vec<Alerta> {
     {
         añadir(Gravedad::Aviso, format!("{n} dispositivo(s) con error"));
     }
+    if !e.antivirus_residuales.is_empty() {
+        añadir(
+            Gravedad::Aviso,
+            texto_antivirus_residuales(&e.antivirus_residuales),
+        );
+    }
 
     // Orden estable: las críticas arriba, respetando el orden de inserción.
     alertas.sort_by_key(|a| std::cmp::Reverse(a.gravedad));
@@ -137,6 +174,62 @@ pub fn evaluar(e: &EntradaAlertas) -> Vec<Alerta> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn antivirus(nombre: &str, estado_producto: u32, activado: bool) -> Antivirus {
+        Antivirus {
+            nombre: nombre.into(),
+            estado_producto,
+            activado,
+            actualizado: true,
+        }
+    }
+
+    #[test]
+    fn antivirus_de_terceros_desactivado_junto_a_defender_activo() {
+        let registrados = [
+            antivirus("Windows Defender", 0x06_1100, true),
+            antivirus("McAfee", 0x34_4000, false),
+        ];
+        let residuales = antivirus_residuales(&registrados);
+        assert_eq!(residuales, ["McAfee"]);
+        let alertas = evaluar(&EntradaAlertas {
+            antivirus_residuales: residuales,
+            ..Default::default()
+        });
+        assert_eq!(
+            alertas,
+            [Alerta {
+                gravedad: Gravedad::Aviso,
+                texto: "Antivirus de terceros registrado pero desactivado: posibles restos de \
+                        una instalación anterior (McAfee)"
+                    .into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn casos_que_no_son_restos_de_antivirus() {
+        // Solo Defender, o un antivirus de terceros que es el que protege.
+        assert!(antivirus_residuales(&[antivirus("Windows Defender", 0x06_1100, true)]).is_empty());
+        assert!(
+            antivirus_residuales(&[
+                antivirus("Windows Defender", 0x06_0100, false),
+                antivirus("ESET Security", 0x04_1000, true),
+            ])
+            .is_empty()
+        );
+        // Sin ningún antivirus activado el problema es otro.
+        assert!(antivirus_residuales(&[antivirus("McAfee", 0x34_4000, false)]).is_empty());
+        assert!(antivirus_residuales(&[]).is_empty());
+        // Varios restos se citan todos.
+        let varios = antivirus_residuales(&[
+            antivirus("Microsoft Defender Antivirus", 0x06_1100, true),
+            antivirus("McAfee", 0x34_4000, false),
+            antivirus("Norton 360", 0x34_4000, false),
+        ]);
+        assert_eq!(varios, ["McAfee", "Norton 360"]);
+        assert!(texto_antivirus_residuales(&varios).ends_with("(McAfee, Norton 360)"));
+    }
 
     fn textos(e: &EntradaAlertas) -> Vec<String> {
         evaluar(e).into_iter().map(|a| a.texto).collect()

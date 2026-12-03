@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use crate::diagnostico;
 use crate::error::ErrorSonda;
 
 /// Nombre del lanzador de Windows Terminal.
@@ -69,14 +70,22 @@ pub fn abrir_en_windows_terminal(argumentos: &[String]) -> Result<(), ErrorSonda
     // `--` separa las opciones de wt.exe de la orden que debe ejecutar. Sin
     // entradas ni salidas heredadas: el lanzador no las necesita y así no
     // toca la consola de esta instancia mientras se cierra.
-    Command::new(lanzador)
+    let resultado = Command::new(&lanzador)
         .arg("--")
         .arg(escapar_wt(&ejecutable.to_string_lossy()))
         .args(argumentos.iter().map(|a| escapar_wt(a)))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
+        .spawn();
+    diagnostico::anotar(format!(
+        "abrir en Windows Terminal (sin elevar): {lanzador:?} -- {ejecutable:?} {argumentos:?} -> {}",
+        match &resultado {
+            Ok(hijo) => format!("lanzado, PID {}", hijo.id()),
+            Err(error) => format!("error: {error}"),
+        }
+    ));
+    resultado
         .map(drop)
         .map_err(|e| ErrorSonda::Fallo(format!("no se pudo abrir Windows Terminal: {e}")))
 }

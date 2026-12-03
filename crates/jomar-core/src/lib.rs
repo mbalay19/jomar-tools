@@ -7,6 +7,7 @@
 
 pub mod alerts;
 pub mod config;
+pub mod diagnostico;
 pub mod encoding;
 pub mod error;
 pub mod exec;

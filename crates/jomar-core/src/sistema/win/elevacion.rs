@@ -1,12 +1,18 @@
 //! Elevación: saber si el proceso es administrador y relanzarlo elevado.
 
-use windows::Win32::Foundation::{ERROR_CANCELLED, GetLastError};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_CANCELLED, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
 use windows::Win32::Security::{TOKEN_ELEVATION, TokenElevation};
-use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::System::Threading::{GetExitCodeProcess, GetProcessId, WaitForSingleObject};
+use windows::Win32::UI::Shell::{
+    SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+};
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{PCWSTR, w};
 
-use super::{TokenProceso, ancho, error_win32};
+use super::{TokenProceso, ancho, error_windows};
+use crate::diagnostico;
 use crate::error::ErrorSonda;
 use crate::sistema::terminal::{LANZADOR, en_windows_terminal, escapar_wt, ruta_windows_terminal};
 
@@ -84,9 +90,42 @@ fn parametros_wt(ejecutable: &str, argumentos: &[String]) -> String {
     parametros
 }
 
+/// Tiempo que se observa a la instancia recién lanzada antes de darla por
+/// arrancada. Si en ese plazo ya ha terminado, es que no llegó a funcionar.
+const ESPERA_ARRANQUE_MS: u32 = 1500;
+
+/// Qué ha sido del proceso lanzado al acabar la espera.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Arranque {
+    /// Sigue en marcha.
+    Vivo,
+    /// Ya ha terminado, con este código de salida.
+    Terminado(u32),
+    /// Windows no ha dado un proceso al que seguir la pista.
+    Desconocido,
+}
+
+/// Decide si el lanzamiento puede darse por bueno. Solo entonces debe
+/// cerrarse la instancia original: si la nueva muere al arrancar, el
+/// usuario se quedaría sin ninguna.
+fn veredicto(por_terminal: bool, arranque: Arranque) -> Result<(), ErrorSonda> {
+    match (por_terminal, arranque) {
+        (_, Arranque::Vivo | Arranque::Desconocido) => Ok(()),
+        // `wt.exe` es solo un lanzador: entrega la orden a Windows Terminal
+        // y termina. Que salga con 0 es lo normal.
+        (true, Arranque::Terminado(0)) => Ok(()),
+        (true, Arranque::Terminado(codigo)) => Err(ErrorSonda::Fallo(format!(
+            "Windows Terminal no ha arrancado (código {codigo})"
+        ))),
+        (false, Arranque::Terminado(codigo)) => Err(ErrorSonda::Fallo(format!(
+            "la instancia elevada se ha cerrado nada más arrancar (código {codigo})"
+        ))),
+    }
+}
+
 /// Lanza otra instancia del ejecutable actual pidiendo elevación (aparece
-/// el aviso de UAC). Si devuelve `Ok`, la nueva instancia ya está en marcha
-/// en su propia ventana y esta debería terminar.
+/// el aviso de UAC). Si devuelve `Ok`, la nueva instancia está en marcha en
+/// su propia ventana y esta debería terminar.
 ///
 /// Dentro de Windows Terminal se eleva el propio terminal para que la nueva
 /// instancia siga en él; lanzada directamente acabaría en la consola
@@ -95,51 +134,111 @@ pub fn relanzar_elevado(argumentos: &[String]) -> Result<(), ErrorSonda> {
     let ejecutable = std::env::current_exe()
         .map_err(|e| ErrorSonda::Fallo(format!("no se pudo localizar el ejecutable: {e}")))?;
     let ejecutable = ejecutable.to_string_lossy().into_owned();
-    if en_windows_terminal() && ruta_windows_terminal().is_some() {
-        match lanzar_elevado(LANZADOR, &parametros_wt(&ejecutable, argumentos)) {
+    let en_terminal = en_windows_terminal();
+    let lanzador = ruta_windows_terminal();
+    diagnostico::anotar(format!(
+        "relanzar elevado: en Windows Terminal={en_terminal}, wt.exe={lanzador:?}"
+    ));
+    if en_terminal && lanzador.is_some() {
+        let intento = lanzar_elevado(LANZADOR, &parametros_wt(&ejecutable, argumentos))
+            .and_then(|arranque| veredicto(true, arranque));
+        match intento {
             Ok(()) => return Ok(()),
             // Cancelar el aviso de UAC es una decisión del usuario: no se
             // le vuelve a preguntar con el segundo intento.
             Err(error @ ErrorSonda::NoDisponible(_)) => return Err(error),
-            Err(_) => {}
+            Err(error) => diagnostico::anotar(format!(
+                "relanzar elevado: falla por Windows Terminal ({error}); se lanza el ejecutable"
+            )),
         }
     }
     lanzar_elevado(&ejecutable, &parametros_directos(argumentos))
+        .and_then(|arranque| veredicto(false, arranque))
 }
 
-/// Ejecuta un programa con el verbo «runas», que pide elevación.
-fn lanzar_elevado(programa: &str, parametros: &str) -> Result<(), ErrorSonda> {
-    let ejecutable = ancho(programa);
-    let parametros = ancho(parametros);
-
-    // SAFETY: todas las cadenas son UTF-16 terminadas en nulo y viven hasta
-    // después de la llamada. El verbo «runas» pide a Windows que eleve.
-    let resultado = unsafe {
-        ShellExecuteW(
-            None,
-            w!("runas"),
-            PCWSTR(ejecutable.as_ptr()),
-            PCWSTR(parametros.as_ptr()),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        )
+/// Ejecuta un programa con el verbo «runas», que pide elevación, y observa
+/// durante un momento si el proceso creado sigue en marcha.
+fn lanzar_elevado(programa: &str, parametros: &str) -> Result<Arranque, ErrorSonda> {
+    let fichero = ancho(programa);
+    let argumentos = ancho(parametros);
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        // NOCLOSEPROCESS: devuelve el handle del proceso creado.
+        // NOASYNC: termina el lanzamiento antes de volver, porque este
+        // proceso va a cerrarse enseguida.
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+        lpVerb: w!("runas"),
+        lpFile: PCWSTR(fichero.as_ptr()),
+        lpParameters: PCWSTR(argumentos.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
     };
-    // Por compatibilidad con Windows de 16 bits, ShellExecute devuelve un
-    // «handle» que en realidad es un código: mayor que 32 significa éxito.
-    if resultado.0 as isize > 32 {
-        return Ok(());
-    }
-    // SAFETY: lectura del último error del hilo, sin parámetros.
-    let codigo = unsafe { GetLastError() };
-    if codigo == ERROR_CANCELLED {
-        return Err(ErrorSonda::NoDisponible(
-            "se ha cancelado la elevación".into(),
+    // SAFETY: la estructura lleva su tamaño y todas sus cadenas son UTF-16
+    // terminadas en nulo que viven hasta después de la llamada.
+    let resultado = unsafe { ShellExecuteExW(&raw mut info) };
+    let descripcion =
+        format!("ShellExecuteExW(verbo=runas, fichero={programa:?}, parametros={parametros:?})");
+    if let Err(error) = resultado {
+        diagnostico::anotar(format!(
+            "{descripcion} -> FALSE; error {:#010X}: {}; hInstApp={}",
+            error.code().0,
+            error.message().trim(),
+            info.hInstApp.0 as isize
+        ));
+        if error.code() == ERROR_CANCELLED.to_hresult() {
+            return Err(ErrorSonda::NoDisponible(
+                "se ha cancelado la elevación".into(),
+            ));
+        }
+        return Err(error_windows(
+            &error,
+            "no se pudo relanzar como administrador",
         ));
     }
-    Err(error_win32(
-        codigo.0,
-        "no se pudo relanzar como administrador",
-    ))
+    if info.hProcess.is_invalid() {
+        diagnostico::anotar(format!(
+            "{descripcion} -> TRUE; hInstApp={}; sin handle de proceso",
+            info.hInstApp.0 as isize
+        ));
+        return Ok(Arranque::Desconocido);
+    }
+    let proceso = ProcesoLanzado(info.hProcess);
+    // SAFETY: el handle es válido hasta que se suelta la guarda.
+    let pid = unsafe { GetProcessId(proceso.0) };
+    diagnostico::anotar(format!(
+        "{descripcion} -> TRUE; hInstApp={}; PID lanzado={pid}",
+        info.hInstApp.0 as isize
+    ));
+    // SAFETY: espera acotada sobre un handle válido.
+    let espera = unsafe { WaitForSingleObject(proceso.0, ESPERA_ARRANQUE_MS) };
+    let arranque = if espera == WAIT_TIMEOUT {
+        Arranque::Vivo
+    } else if espera == WAIT_OBJECT_0 {
+        let mut codigo = 0u32;
+        // SAFETY: handle válido y variable local donde escribir el código.
+        match unsafe { GetExitCodeProcess(proceso.0, &raw mut codigo) } {
+            Ok(()) => Arranque::Terminado(codigo),
+            Err(_) => Arranque::Desconocido,
+        }
+    } else {
+        Arranque::Desconocido
+    };
+    diagnostico::anotar(format!(
+        "PID {pid} tras {ESPERA_ARRANQUE_MS} ms: {arranque:?}"
+    ));
+    Ok(arranque)
+}
+
+/// Handle del proceso devuelto por `ShellExecuteExW`.
+struct ProcesoLanzado(HANDLE);
+
+impl Drop for ProcesoLanzado {
+    fn drop(&mut self) {
+        // SAFETY: el handle lo entregó ShellExecuteExW y solo se cierra aquí.
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -229,6 +328,21 @@ mod tests {
             parametros_directos(&argumentos(&["--out", r"E:\mis informes"])),
             r#"--out "E:\mis informes""#
         );
+    }
+
+    #[test]
+    fn solo_se_da_por_bueno_un_lanzamiento_que_sigue_en_marcha() {
+        // Lanzado directamente: el proceso elevado tiene que seguir vivo.
+        assert!(veredicto(false, Arranque::Vivo).is_ok());
+        assert!(veredicto(false, Arranque::Desconocido).is_ok());
+        for codigo in [0, 1, 0xC000_0409] {
+            let error = veredicto(false, Arranque::Terminado(codigo)).expect_err("ha muerto");
+            assert!(!error.es_esperado(), "{error:?}");
+        }
+        // Por Windows Terminal: el lanzador termina bien enseguida.
+        assert!(veredicto(true, Arranque::Vivo).is_ok());
+        assert!(veredicto(true, Arranque::Terminado(0)).is_ok());
+        assert!(veredicto(true, Arranque::Terminado(1)).is_err());
     }
 
     #[test]
