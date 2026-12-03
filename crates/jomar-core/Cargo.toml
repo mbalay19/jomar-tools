@@ -1,0 +1,9 @@
+[package]
+name = "jomar-core"
+description = "Librería compartida de las herramientas internas de Jomar"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]

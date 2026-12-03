@@ -1,0 +1,4 @@
+# Enlaza el CRT de forma estática para que los .exe no dependan del
+# Visual C++ Redistributable: se copian al pen y funcionan en cualquier puesto.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
