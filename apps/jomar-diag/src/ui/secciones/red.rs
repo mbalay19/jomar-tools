@@ -85,7 +85,9 @@ fn lineas_conectividad(estado: &Estado<Datos>, lineas: &mut Vec<Line<'static>>) 
     let Estado::Lista { datos, .. } = estado else {
         return;
     };
-    let Datos::Conectividad(conexiones) = datos.as_ref();
+    let Datos::Conectividad(conexiones) = datos.as_ref() else {
+        return;
+    };
     let ancho = conexiones
         .iter()
         .map(|c| c.host.chars().count() + 6)

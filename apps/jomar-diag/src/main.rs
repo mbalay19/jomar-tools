@@ -25,8 +25,8 @@ const ESPERA_EVENTOS: Duration = Duration::from_millis(200);
 
 fn main() -> Result<()> {
     let args = cli::Args::parse();
-    if args.volcado {
-        return volcado();
+    if let Some(destino) = &args.volcado {
+        return volcado(destino);
     }
     ejecutar_tui()
 }
@@ -46,8 +46,12 @@ fn preparar() -> Result<(App, Receiver<Mensaje>)> {
     let (configuracion, aviso) = config::cargar();
     let (mensajes, peticiones) =
         live::lanzar().context("no se pudo arrancar el hilo de datos en vivo")?;
-    let mut app = App::new(peticiones, sondas::todas(&configuracion))
-        .context("no se pudo crear el pool de sondas")?;
+    let mut app = App::new(
+        peticiones,
+        sondas::todas(&configuracion),
+        jomar_core::sistema::esta_elevado(),
+    )
+    .context("no se pudo crear el pool de sondas")?;
     if let Some(aviso) = aviso {
         app.avisar(aviso);
     }
@@ -80,10 +84,15 @@ fn bucle(terminal: &mut DefaultTerminal) -> Result<()> {
     }
 }
 
-/// Modo de diagnóstico oculto (`--volcado`): recoge datos reales y vuelca
-/// cada sección como texto por la salida estándar. Sirve para revisar la
-/// interfaz sin terminal interactivo.
-fn volcado() -> Result<()> {
+/// Alto del lienzo del volcado: de sobra para que ninguna sección quede
+/// cortada. Las filas que sobran se descartan al escribir.
+const ALTO_VOLCADO: u16 = 160;
+const ANCHO_VOLCADO: u16 = 130;
+
+/// Modo de diagnóstico oculto (`--volcado [FICHERO]`): recoge datos reales
+/// y vuelca cada sección completa como texto. Sirve para revisar la
+/// interfaz sin terminal interactivo y para enviar una captura de un equipo.
+fn volcado(destino: &str) -> Result<()> {
     let (mut app, mensajes) = preparar()?;
     // Tres instantáneas: la primera siempre trae la CPU a cero y la tercera
     // llega ya con la cadencia normal de un segundo.
@@ -100,18 +109,36 @@ fn volcado() -> Result<()> {
             Err(RecvTimeoutError::Disconnected) => bail!("el hilo de datos ha terminado"),
         }
     }
-    if !app.esperar_sondas(Duration::from_secs(60)) {
-        eprintln!("aviso: quedan sondas sin terminar");
+    let mut texto = String::new();
+    if !app.esperar_sondas(Duration::from_secs(90)) {
+        texto.push_str("[aviso] quedan sondas sin terminar\n");
     }
     if let Some(aviso) = app.aviso() {
-        println!("[aviso] {aviso}\n");
+        texto.push_str(&format!("[aviso] {aviso}\n"));
     }
     app.foco = app::Foco::Contenido;
     for seccion in Seccion::TODAS {
         app.seccion = seccion;
-        let mut terminal = Terminal::new(TestBackend::new(120, 36))?;
+        let mut terminal = Terminal::new(TestBackend::new(ANCHO_VOLCADO, ALTO_VOLCADO))?;
         terminal.draw(|frame| ui::dibujar(frame, &mut app))?;
-        println!("{}", ui::a_texto(terminal.backend().buffer()));
+        let pantalla = ui::a_texto(terminal.backend().buffer());
+        // Fuera las filas en las que solo quedan los marcos verticales.
+        for fila in pantalla.lines() {
+            if fila.chars().any(|c| !c.is_whitespace() && c != '│') {
+                texto.push_str(fila);
+                texto.push('\n');
+            }
+        }
+        texto.push('\n');
+    }
+    if destino == "-" {
+        print!("{texto}");
+    } else {
+        // Con BOM para que el Bloc de notas lo abra como UTF-8.
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend_from_slice(texto.replace('\n', "\r\n").as_bytes());
+        std::fs::write(destino, bytes).with_context(|| format!("no se pudo escribir {destino}"))?;
+        println!("Volcado escrito en {destino}");
     }
     Ok(())
 }

@@ -2,7 +2,10 @@
 
 pub mod cpu;
 pub mod discos;
+pub mod dominio;
 pub mod memoria;
 pub mod procesos;
 pub mod red;
 pub mod resumen;
+pub mod seguridad;
+pub mod usuarios;

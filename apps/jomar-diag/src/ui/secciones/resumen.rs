@@ -7,6 +7,7 @@ use ratatui::widgets::Paragraph;
 
 use crate::app::{App, OrdenProcesos, filtrar_y_ordenar};
 use crate::live::Instantanea;
+use crate::sondas::{Datos, id};
 use crate::ui::{piezas, tema};
 
 const ANCHO_ETIQUETA: usize = 6;
@@ -123,9 +124,36 @@ fn lineas_procesos(vivo: &Instantanea, ancho: u16) -> Vec<Line<'static>> {
         .collect()
 }
 
-/// Reúne los datos disponibles para el cálculo de alertas. De momento solo
-/// los datos en vivo; el resto de campos se rellenará con las sondas.
+/// Reúne los datos disponibles para el cálculo de alertas: los datos en
+/// vivo y lo que hayan devuelto ya las sondas. Una sonda sin resultado
+/// (pendiente, sin permisos…) simplemente no aporta alertas.
 pub fn entrada_alertas(app: &App, vivo: &Instantanea) -> EntradaAlertas {
+    let mut entrada = entrada_en_vivo(app, vivo);
+    if let Some(Datos::Defender(d)) = app.datos(id::DEFENDER).as_deref() {
+        entrada.defender_tiempo_real = d.tiempo_real;
+    }
+    if let Some(Datos::Firewall(perfiles)) = app.datos(id::FIREWALL).as_deref() {
+        entrada.firewall_apagado = perfiles
+            .iter()
+            .filter(|p| p.activado == Some(false))
+            .map(|p| p.nombre.clone())
+            .collect();
+    }
+    if let Some(Datos::SeguridadSistema(s)) = app.datos(id::SEGURIDAD_SISTEMA).as_deref() {
+        entrada.reinicio_pendiente = Some(s.reinicio_pendiente);
+    }
+    if let Some(Datos::Bitlocker(volumenes)) = app.datos(id::BITLOCKER).as_deref() {
+        entrada.bitlocker_apagado = volumenes
+            .iter()
+            // Un pen sin cifrar es lo normal; solo importan los discos fijos.
+            .filter(|v| v.protegido == Some(false) && v.tipo != "extraíble")
+            .map(|v| v.unidad.clone())
+            .collect();
+    }
+    entrada
+}
+
+fn entrada_en_vivo(app: &App, vivo: &Instantanea) -> EntradaAlertas {
     EntradaAlertas {
         ram_pct: Some(format::porcentaje(vivo.memoria.usada, vivo.memoria.total)),
         discos: vivo

@@ -6,6 +6,7 @@ mod secciones;
 mod tema;
 
 use chrono::Local;
+use jomar_core::pool::Estado;
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -13,6 +14,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, List, ListItem, ListState, Paragraph};
 
 use crate::app::{App, Foco, Seccion};
+use crate::sondas::{Datos, id};
 
 const ANCHO_MINIMO: u16 = 80;
 const ALTO_MINIMO: u16 = 20;
@@ -57,14 +59,18 @@ fn dibujar_cabecera(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(bloque, area);
 
     let separador = || Span::styled(" │ ", tema::tenue());
-    let insignia = match app.admin {
-        Some(true) => Span::styled(" ADMIN ", tema::marca()),
-        Some(false) => Span::styled("SIN ADMIN", tema::aviso()),
-        None => Span::styled("…", tema::tenue()),
+    let insignia = if app.admin {
+        Span::styled(" ADMIN ", tema::marca())
+    } else {
+        Span::styled("SIN ADMIN", tema::aviso())
     };
-    let union = match &app.union {
-        Some(texto) => Span::raw(texto.clone()),
-        None => Span::styled("unión: …", tema::tenue()),
+    let union = match app.sonda(id::UNION) {
+        Estado::Lista { datos, .. } => match datos.as_ref() {
+            Datos::Union(union) => Span::raw(union.resumen()),
+            _ => Span::styled("unión desconocida", tema::tenue()),
+        },
+        Estado::Fallida { .. } => Span::styled("unión desconocida", tema::tenue()),
+        Estado::Pendiente | Estado::Ejecutando { .. } => Span::styled("unión: …", tema::tenue()),
     };
     let izquierda = Line::from(vec![
         Span::styled(
@@ -162,6 +168,9 @@ fn dibujar_contenido(frame: &mut Frame, area: Rect, app: &mut App) {
         Seccion::Discos => secciones::discos::dibujar(frame, interior, app),
         Seccion::Procesos => secciones::procesos::dibujar(frame, interior, app),
         Seccion::Red => secciones::red::dibujar(frame, interior, app),
+        Seccion::Dominio => secciones::dominio::dibujar(frame, interior, app),
+        Seccion::Usuarios => secciones::usuarios::dibujar(frame, interior, app),
+        Seccion::Seguridad => secciones::seguridad::dibujar(frame, interior, app),
         _ => piezas::no_disponible(frame, interior),
     }
 }
@@ -336,7 +345,9 @@ mod tests {
 
     use jomar_core::error::ErrorSonda;
 
-    use crate::app::pruebas::{SondaFija, app_con_datos, app_con_sondas, conexiones};
+    use crate::app::pruebas::{
+        SondaFija, app_con_datos, app_con_sondas, app_de_ejemplo, conexiones,
+    };
     use crate::app::{Confirmacion, Foco};
     use crate::sondas::id;
 
@@ -371,7 +382,7 @@ mod tests {
     #[test]
     fn sin_datos_muestra_que_esta_recogiendo() {
         let (tx, _rx) = mpsc::channel();
-        let mut app = App::new(tx, Vec::new()).expect("crear la aplicación");
+        let mut app = App::new(tx, Vec::new(), false).expect("crear la aplicación");
         for seccion in &Seccion::TODAS[..6] {
             app.seccion = *seccion;
             assert!(pintar(&mut app, 100, 30).contains("Recogiendo datos"));
@@ -446,6 +457,129 @@ mod tests {
 
         let texto = red_con(Err(ErrorSonda::RequiereAdmin));
         assert!(texto.contains("requiere administrador"), "{texto}");
+        assert!(!texto.contains("error:"), "{texto}");
+    }
+
+    fn seccion_de_ejemplo(seccion: Seccion) -> String {
+        let (mut app, _rx) = app_de_ejemplo();
+        app.seccion = seccion;
+        // Alto de sobra para que quepa la sección entera sin desplazar.
+        pintar(&mut app, 140, 90)
+    }
+
+    #[test]
+    fn la_cabecera_muestra_union_e_insignia() {
+        let (mut app, _rx) = app_de_ejemplo();
+        let texto = pintar(&mut app, 120, 36);
+        assert!(texto.contains("Entra √ Jomar"), "{texto}");
+        assert!(texto.contains("SIN ADMIN"), "{texto}");
+        app.admin = true;
+        let texto = pintar(&mut app, 120, 36);
+        assert!(texto.contains(" ADMIN "), "{texto}");
+        assert!(!texto.contains("SIN ADMIN"), "{texto}");
+    }
+
+    #[test]
+    fn dominio_muestra_entra_y_mdm() {
+        let texto = seccion_de_ejemplo(Seccion::Dominio);
+        for esperado in [
+            "Grupo de trabajo (sin dominio)",
+            "√ Unido",
+            "Jomar",
+            "11111111-2222-3333-4444-555555555555",
+            "sistemas@jomar.example",
+            "√ Inscrito en MDM",
+            "enrollment.manage.microsoft.com",
+        ] {
+            assert!(texto.contains(esperado), "falta «{esperado}» en:\n{texto}");
+        }
+    }
+
+    #[test]
+    fn usuarios_muestra_cuentas_sesiones_administradores_y_perfiles() {
+        let texto = seccion_de_ejemplo(Seccion::Usuarios);
+        for esperado in [
+            "AzureAD\\MaríaPeña",
+            "S-1-12-1-1111-2222-3333-4444",
+            "Console",
+            "Administrador",
+            "desactivada",
+            "nunca",
+            "no caduca",
+            "no obligatoria",
+            "EQUIPO\\soporte",
+            "(cuenta sin resolver)",
+            "C:\\Users\\MaríaPeña",
+            "en uso",
+        ] {
+            assert!(texto.contains(esperado), "falta «{esperado}» en:\n{texto}");
+        }
+    }
+
+    #[test]
+    fn seguridad_muestra_todos_los_apartados() {
+        let texto = seccion_de_ejemplo(Seccion::Seguridad);
+        for esperado in [
+            "Protección en tiempo real",
+            "desactivado",
+            "(hace 12 días)",
+            "Windows Defender",
+            "desactualizado",
+            "Público",
+            "C: (sistema)",
+            "sin protección",
+            "notificar siempre",
+            "Reinicio pendiente",
+            "Windows Update necesita reiniciar",
+            "AMD",
+            "KB5031356",
+        ] {
+            assert!(texto.contains(esperado), "falta «{esperado}» en:\n{texto}");
+        }
+    }
+
+    #[test]
+    fn las_sondas_alimentan_las_alertas_del_resumen() {
+        let texto = seccion_de_ejemplo(Seccion::Resumen);
+        for esperado in [
+            "Defender: protección en tiempo real desactivada",
+            "Firewall desactivado: Público",
+            "Hay un reinicio pendiente",
+            // Solo el disco fijo: el extraíble sin cifrar no es una alerta.
+            "BitLocker desactivado en C:",
+        ] {
+            assert!(texto.contains(esperado), "falta «{esperado}» en:\n{texto}");
+        }
+        assert!(!texto.contains("C:, E:"), "{texto}");
+    }
+
+    #[test]
+    fn sin_elevacion_bitlocker_y_tpm_piden_administrador() {
+        use jomar_core::error::ErrorSonda;
+
+        let sondas = crate::app::pruebas::sondas_de_ejemplo()
+            .into_iter()
+            .map(|sonda| -> crate::sondas::Sonda {
+                if [id::BITLOCKER, id::TPM].contains(&sonda.id()) {
+                    Arc::new(SondaFija {
+                        id: sonda.id(),
+                        respuesta: Err(ErrorSonda::RequiereAdmin),
+                    })
+                } else {
+                    sonda
+                }
+            })
+            .collect();
+        let (mut app, _rx) = app_con_sondas(sondas);
+        app.lanzar_sondas();
+        assert!(app.esperar_sondas(Duration::from_secs(10)));
+        app.seccion = Seccion::Seguridad;
+        let texto = pintar(&mut app, 140, 90);
+        assert_eq!(
+            texto.matches("requiere administrador").count(),
+            2,
+            "{texto}"
+        );
         assert!(!texto.contains("error:"), "{texto}");
     }
 

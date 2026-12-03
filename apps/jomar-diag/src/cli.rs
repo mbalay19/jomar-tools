@@ -24,9 +24,10 @@ Sin opciones se abre la interfaz interactiva.";
     disable_version_flag = true
 )]
 pub struct Args {
-    /// Vuelca cada sección como texto y termina (para revisar la interfaz)
-    #[arg(long, hide = true)]
-    pub volcado: bool,
+    /// Vuelca cada sección como texto y termina (para revisar la interfaz).
+    /// Sin valor escribe en la salida estándar; con valor, en ese fichero.
+    #[arg(long, hide = true, value_name = "FICHERO", num_args = 0..=1, default_missing_value = "-")]
+    pub volcado: Option<String>,
 
     /// Muestra esta ayuda
     #[arg(short = 'h', long = "help", action = ArgAction::Help)]
@@ -46,6 +47,17 @@ mod tests {
     #[test]
     fn definicion_coherente() {
         Args::command().debug_assert();
+    }
+
+    #[test]
+    fn volcado_con_y_sin_fichero() {
+        let sin = Args::try_parse_from(["jomar-diag"]).expect("sin opciones");
+        assert_eq!(sin.volcado, None);
+        let salida = Args::try_parse_from(["jomar-diag", "--volcado"]).expect("sin valor");
+        assert_eq!(salida.volcado.as_deref(), Some("-"));
+        let fichero =
+            Args::try_parse_from(["jomar-diag", "--volcado", "x.txt"]).expect("con valor");
+        assert_eq!(fichero.volcado.as_deref(), Some("x.txt"));
     }
 
     #[test]

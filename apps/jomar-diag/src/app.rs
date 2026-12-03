@@ -8,9 +8,11 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use jomar_core::alerts::UMBRAL_CPU_PCT;
+use jomar_core::error::ErrorSonda;
 use jomar_core::format;
 use jomar_core::pool::{Estado, Pool};
 use jomar_core::probe::Contexto;
+use jomar_core::sistema;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::widgets::TableState;
 
@@ -140,10 +142,8 @@ pub struct App {
     pub ayuda: bool,
     pub equipo: String,
     pub usuario: String,
-    /// `None` mientras no se haya comprobado la elevación.
-    pub admin: Option<bool>,
-    /// Estado de unión (Entra / AD / grupo de trabajo), cuando se conozca.
-    pub union: Option<String>,
+    /// El proceso se ejecuta elevado.
+    pub admin: bool,
     pub vivo: Option<Instantanea>,
     /// Motivo por el que no hay datos en vivo, si el hilo no pudo arrancar.
     pub fallo_vivo: Option<String>,
@@ -160,13 +160,16 @@ pub struct App {
     peticiones: Sender<Peticion>,
     pool: Pool<Datos>,
     sondas: Vec<Sonda>,
+    /// Función que relanza la herramienta elevada. Es un campo para que los
+    /// tests puedan sustituirla: la real muestra el aviso de UAC.
+    pub(crate) relanzar: fn(&[String]) -> Result<(), ErrorSonda>,
 }
 
 impl App {
     /// Crea la aplicación. Las sondas no se lanzan hasta llamar a
     /// [`App::lanzar_sondas`].
-    pub fn new(peticiones: Sender<Peticion>, sondas: Vec<Sonda>) -> io::Result<Self> {
-        let pool = Pool::new(HILOS_SONDAS, Contexto::default())?;
+    pub fn new(peticiones: Sender<Peticion>, sondas: Vec<Sonda>, admin: bool) -> io::Result<Self> {
+        let pool = Pool::new(HILOS_SONDAS, Contexto { admin })?;
         Ok(Self {
             seccion: Seccion::Resumen,
             foco: Foco::Menu,
@@ -176,8 +179,7 @@ impl App {
             usuario: std::env::var("USERNAME")
                 .or_else(|_| std::env::var("USER"))
                 .unwrap_or_else(|_| "desconocido".into()),
-            admin: None,
-            union: None,
+            admin,
             vivo: None,
             fallo_vivo: None,
             hist_cpu: VecDeque::with_capacity(HISTORIAL),
@@ -200,7 +202,22 @@ impl App {
             peticiones,
             pool,
             sondas,
+            relanzar: sistema::relanzar_elevado,
         })
+    }
+
+    /// Relanza la herramienta como administrador. Si arranca la instancia
+    /// elevada (en su propia ventana), esta se cierra.
+    fn relanzar_como_admin(&mut self) {
+        if self.admin {
+            self.avisar("Ya se está ejecutando como administrador");
+            return;
+        }
+        let argumentos: Vec<String> = std::env::args().skip(1).collect();
+        match (self.relanzar)(&argumentos) {
+            Ok(()) => self.salir = true,
+            Err(error) => self.avisar(format!("No se ha elevado: {error}")),
+        }
     }
 
     /// Encola todas las sondas. Se van resolviendo en segundo plano.
@@ -213,6 +230,11 @@ impl App {
     /// Estado actual de una sonda, para dibujarla.
     pub fn sonda(&self, id: &str) -> Estado<Datos> {
         self.pool.almacen().estado(id)
+    }
+
+    /// Datos de una sonda, si ya terminó bien.
+    pub fn datos(&self, id: &str) -> Option<Arc<Datos>> {
+        self.pool.almacen().datos(id)
     }
 
     /// Sondas encoladas o en ejecución.
@@ -407,9 +429,7 @@ impl App {
             }
             KeyCode::Char('r') => self.refrescar_seccion(),
             KeyCode::Char('e') => self.avisar("Exportar: aún no disponible en esta versión"),
-            KeyCode::Char('a') => {
-                self.avisar("Relanzar como administrador: aún no disponible en esta versión");
-            }
+            KeyCode::Char('a') => self.relanzar_como_admin(),
             _ => return false,
         }
         true
@@ -544,7 +564,11 @@ pub(crate) mod pruebas {
 
     use jomar_core::error::ErrorSonda;
     use jomar_core::probe::Probe;
-    use jomar_core::types::Conexion;
+    use jomar_core::types::{
+        Actualizacion, Antivirus, Conexion, Defender, EstadoAd, MiembroGrupo, Perfil,
+        PerfilFirewall, SeguridadSistema, Sesion, TipoEntra, Tpm, Union, UnionEntra, UsuarioActual,
+        UsuarioLocal, VolumenBitlocker,
+    };
 
     use super::*;
     use crate::live::{Cpu, Interfaz, Memoria, Volumen};
@@ -655,8 +679,213 @@ pub(crate) mod pruebas {
 
     pub(crate) fn app_con_sondas(sondas: Vec<Sonda>) -> (App, Receiver<Peticion>) {
         let (tx, rx) = mpsc::channel();
-        let mut app = App::new(tx, sondas).expect("crear la aplicación");
+        let mut app = App::new(tx, sondas, false).expect("crear la aplicación");
         app.recibir(Mensaje::Instantanea(Box::new(instantanea())));
+        (app, rx)
+    }
+
+    fn fija(id: &'static str, datos: Datos) -> Sonda {
+        Arc::new(SondaFija {
+            id,
+            respuesta: Ok(datos),
+        })
+    }
+
+    /// Un equipo inventado, unido a Entra ID y con varios problemas de
+    /// seguridad, para probar pantallas y alertas.
+    pub(crate) fn sondas_de_ejemplo() -> Vec<Sonda> {
+        vec![
+            fija(id::CONECTIVIDAD, conexiones()),
+            fija(
+                id::UNION,
+                Datos::Union(Union {
+                    ad: EstadoAd::GrupoDeTrabajo,
+                    ad_nombre: "WORKGROUP".into(),
+                    entra: Some(UnionEntra {
+                        tipo: TipoEntra::Unido,
+                        dispositivo_id: "11111111-2222-3333-4444-555555555555".into(),
+                        tenant_id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".into(),
+                        tenant_nombre: "Jomar".into(),
+                        idp_dominio: "login.windows.net".into(),
+                        usuario_union: "sistemas@jomar.example".into(),
+                        usuario_actual: "maria@jomar.example".into(),
+                        mdm_url: "https://enrollment.manage.microsoft.com/enrollmentserver".into(),
+                        mdm_cumplimiento_url: String::new(),
+                    }),
+                    entra_error: None,
+                    controlador: None,
+                    controlador_error: None,
+                }),
+            ),
+            fija(
+                id::USUARIO_ACTUAL,
+                Datos::UsuarioActual(UsuarioActual {
+                    cuenta: "AzureAD\\MaríaPeña".into(),
+                    sid: "S-1-12-1-1111-2222-3333-4444".into(),
+                    elevado: false,
+                }),
+            ),
+            fija(
+                id::SESIONES,
+                Datos::Sesiones(vec![Sesion {
+                    id: 1,
+                    estacion: "Console".into(),
+                    usuario: "MaríaPeña".into(),
+                    dominio: "AzureAD".into(),
+                    estado: "activa".into(),
+                }]),
+            ),
+            fija(
+                id::USUARIOS_LOCALES,
+                Datos::UsuariosLocales(vec![
+                    UsuarioLocal {
+                        nombre: "Administrador".into(),
+                        nombre_completo: String::new(),
+                        comentario: "Cuenta integrada".into(),
+                        activo: false,
+                        bloqueado: false,
+                        administrador: true,
+                        ultimo_inicio: None,
+                        contrasena_dias: 900,
+                        contrasena_caduca: false,
+                        contrasena_obligatoria: true,
+                    },
+                    UsuarioLocal {
+                        nombre: "soporte".into(),
+                        nombre_completo: "Soporte Jomar".into(),
+                        comentario: String::new(),
+                        activo: true,
+                        bloqueado: false,
+                        administrador: true,
+                        ultimo_inicio: Some(1_790_000_000),
+                        contrasena_dias: 40,
+                        contrasena_caduca: true,
+                        contrasena_obligatoria: false,
+                    },
+                ]),
+            ),
+            fija(
+                id::ADMINISTRADORES,
+                Datos::Administradores(vec![
+                    MiembroGrupo {
+                        cuenta: "EQUIPO\\soporte".into(),
+                        sid: "S-1-5-21-1-2-3-1001".into(),
+                        tipo: "usuario".into(),
+                    },
+                    MiembroGrupo {
+                        cuenta: String::new(),
+                        sid: "S-1-12-1-9-9-9-9".into(),
+                        tipo: "desconocido".into(),
+                    },
+                ]),
+            ),
+            fija(
+                id::PERFILES,
+                Datos::Perfiles(vec![Perfil {
+                    ruta: "C:\\Users\\MaríaPeña".into(),
+                    sid: "S-1-12-1-1111-2222-3333-4444".into(),
+                    cuenta: Some("AzureAD\\MaríaPeña".into()),
+                    ultimo_uso: Some("2026-12-03 09:10".into()),
+                    cargado: true,
+                }]),
+            ),
+            fija(
+                id::DEFENDER,
+                Datos::Defender(Defender {
+                    antivirus_activado: Some(true),
+                    tiempo_real: Some(false),
+                    antispyware_activado: Some(true),
+                    proteccion_manipulacion: Some(true),
+                    modo: "Normal".into(),
+                    version_producto: "4.18.1".into(),
+                    version_motor: "1.1.2".into(),
+                    version_firmas: "1.421.5.0".into(),
+                    firmas_dias: Some(12),
+                    firmas_actualizadas_el: Some("2026-11-21 08:00".into()),
+                    ultimo_analisis_rapido: None,
+                    ultimo_analisis_completo: None,
+                }),
+            ),
+            fija(
+                id::ANTIVIRUS,
+                Datos::Antivirus(vec![Antivirus {
+                    nombre: "Windows Defender".into(),
+                    estado_producto: 397_584,
+                    activado: true,
+                    actualizado: false,
+                }]),
+            ),
+            fija(
+                id::FIREWALL,
+                Datos::Firewall(vec![
+                    PerfilFirewall {
+                        nombre: "Dominio".into(),
+                        activado: Some(true),
+                        entrada: "bloquear".into(),
+                        salida: "permitir".into(),
+                    },
+                    PerfilFirewall {
+                        nombre: "Público".into(),
+                        activado: Some(false),
+                        entrada: "por defecto".into(),
+                        salida: "por defecto".into(),
+                    },
+                ]),
+            ),
+            fija(
+                id::BITLOCKER,
+                Datos::Bitlocker(vec![
+                    VolumenBitlocker {
+                        unidad: "C:".into(),
+                        tipo: "sistema".into(),
+                        protegido: Some(false),
+                        conversion: "sin cifrar".into(),
+                    },
+                    VolumenBitlocker {
+                        unidad: "E:".into(),
+                        tipo: "extraíble".into(),
+                        protegido: Some(false),
+                        conversion: "sin cifrar".into(),
+                    },
+                ]),
+            ),
+            fija(
+                id::SEGURIDAD_SISTEMA,
+                Datos::SeguridadSistema(SeguridadSistema {
+                    uac_activado: Some(true),
+                    uac_nivel: "notificar siempre".into(),
+                    arranque_seguro: Some(true),
+                    reinicio_pendiente: true,
+                    reinicio_motivos: vec!["Windows Update necesita reiniciar".into()],
+                }),
+            ),
+            fija(
+                id::TPM,
+                Datos::Tpm(Tpm {
+                    presente: true,
+                    activado: Some(true),
+                    habilitado: Some(true),
+                    con_propietario: Some(true),
+                    version: "2.0".into(),
+                    fabricante: "AMD".into(),
+                }),
+            ),
+            fija(
+                id::ACTUALIZACIONES,
+                Datos::Actualizaciones(vec![Actualizacion {
+                    id: "KB5031356".into(),
+                    descripcion: "Security Update".into(),
+                    instalada_el: "2026-11-26".into(),
+                }]),
+            ),
+        ]
+    }
+
+    /// Aplicación con todas las sondas de ejemplo ya resueltas.
+    pub(crate) fn app_de_ejemplo() -> (App, Receiver<Peticion>) {
+        let (app, rx) = app_con_sondas(sondas_de_ejemplo());
+        app.lanzar_sondas();
+        assert!(app.esperar_sondas(Duration::from_secs(10)));
         (app, rx)
     }
 
@@ -807,6 +1036,39 @@ pub(crate) mod pruebas {
         assert!(app.esperar_sondas(Duration::from_secs(10)));
         assert!(matches!(app.sonda(id::CONECTIVIDAD), Estado::Lista { .. }));
         assert_eq!(app.sondas_activas(), 0);
+    }
+
+    #[test]
+    fn la_tecla_a_relanza_elevado_y_cierra_esta_instancia() {
+        let (mut app, _rx) = app_con_datos();
+        app.relanzar = |_| Ok(());
+        pulsar(&mut app, KeyCode::Char('a'));
+        assert!(app.salir);
+    }
+
+    #[test]
+    fn si_se_cancela_la_elevacion_la_aplicacion_sigue() {
+        let (mut app, _rx) = app_con_datos();
+        app.relanzar = |_| {
+            Err(ErrorSonda::NoDisponible(
+                "se ha cancelado la elevación".into(),
+            ))
+        };
+        pulsar(&mut app, KeyCode::Char('a'));
+        assert!(!app.salir);
+        assert_eq!(
+            app.aviso(),
+            Some("No se ha elevado: se ha cancelado la elevación")
+        );
+    }
+
+    #[test]
+    fn siendo_admin_la_tecla_a_no_relanza() {
+        let (mut app, _rx) = app_con_datos();
+        app.admin = true;
+        app.relanzar = |_| panic!("no debe relanzar");
+        pulsar(&mut app, KeyCode::Char('a'));
+        assert!(!app.salir);
     }
 
     #[test]

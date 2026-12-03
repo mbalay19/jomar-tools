@@ -5,6 +5,9 @@
 //! Nada de braille ni de símbolos como ✓, que en conhost salen como un
 //! recuadro vacío.
 
+use std::sync::Arc;
+
+use chrono::{DateTime, Local};
 use jomar_core::pool::Estado;
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -117,6 +120,52 @@ pub fn apartado(titulo: &str, ancho: u16) -> Line<'static> {
         Span::styled(titulo, tema::titulo()),
         Span::styled("─".repeat(relleno), tema::tenue()),
     ])
+}
+
+/// Ancho de la etiqueta en las fichas de las secciones de Windows.
+const ANCHO_CAMPO: usize = 31;
+
+/// Línea «Etiqueta    valor» con el valor compuesto de varios tramos.
+pub fn campo(etiqueta: &str, valor: Vec<Span<'static>>) -> Line<'static> {
+    let mut tramos = vec![Span::styled(
+        format!("{etiqueta:<ANCHO_CAMPO$} "),
+        tema::tenue(),
+    )];
+    tramos.extend(valor);
+    Line::from(tramos)
+}
+
+/// «activado» en verde, «desactivado» en rojo o «desconocido» atenuado.
+pub fn activado(valor: Option<bool>) -> Span<'static> {
+    match valor {
+        Some(true) => Span::styled("activado", tema::correcto()),
+        Some(false) => Span::styled("desactivado", tema::critico()),
+        None => Span::styled("desconocido", tema::tenue()),
+    }
+}
+
+/// Fecha y hora locales a partir de segundos desde 1970.
+pub fn fecha_local(segundos: i64) -> String {
+    DateTime::from_timestamp(segundos, 0).map_or_else(
+        || "desconocido".to_owned(),
+        |utc| {
+            utc.with_timezone(&Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        },
+    )
+}
+
+/// Datos de una sonda si ya los tiene; si no, añade a `lineas` el motivo
+/// (pendiente, ejecutando, requiere administrador, error…).
+pub fn datos_o_motivo<D>(estado: &Estado<D>, lineas: &mut Vec<Line<'static>>) -> Option<Arc<D>> {
+    match estado {
+        Estado::Lista { datos, .. } => Some(Arc::clone(datos)),
+        otro => {
+            lineas.extend(sin_datos(otro));
+            None
+        }
+    }
 }
 
 /// Línea que explica por qué una sonda aún no tiene datos. Devuelve `None`
