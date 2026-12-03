@@ -12,7 +12,7 @@ use jomar_core::error::ErrorSonda;
 use jomar_core::format;
 use jomar_core::pool::{Estado, Pool};
 use jomar_core::probe::Contexto;
-use jomar_core::sistema;
+use jomar_core::{diagnostico, sistema};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::widgets::TableState;
 
@@ -135,6 +135,12 @@ pub struct Confirmacion {
     pub nombre: String,
 }
 
+/// Argumentos con los que se lanzó esta instancia, más el del registro de
+/// diagnóstico si está activo, para pasárselos a la que la sustituya.
+fn argumentos_para_relanzar() -> Vec<String> {
+    diagnostico::argumentos_para_relanzar(std::env::args().skip(1).collect())
+}
+
 pub struct App {
     pub seccion: Seccion,
     pub foco: Foco,
@@ -221,10 +227,17 @@ impl App {
             self.avisar("Ya se está ejecutando como administrador");
             return;
         }
-        let argumentos: Vec<String> = std::env::args().skip(1).collect();
+        let argumentos = argumentos_para_relanzar();
+        diagnostico::anotar(format!("tecla a: relanzar elevado con {argumentos:?}"));
         match (self.relanzar)(&argumentos) {
-            Ok(()) => self.salir = true,
-            Err(error) => self.avisar(format!("No se ha elevado: {error}")),
+            Ok(()) => {
+                diagnostico::anotar("tecla a: lanzamiento correcto; esta instancia sale");
+                self.salir = true;
+            }
+            Err(error) => {
+                diagnostico::anotar(format!("tecla a: {error}; esta instancia sigue"));
+                self.avisar(format!("No se ha elevado: {error}"));
+            }
         }
     }
 
@@ -238,10 +251,19 @@ impl App {
             });
             return;
         }
-        let argumentos: Vec<String> = std::env::args().skip(1).collect();
+        let argumentos = argumentos_para_relanzar();
+        diagnostico::anotar(format!(
+            "tecla w: abrir en Windows Terminal con {argumentos:?}"
+        ));
         match (self.abrir_wt)(&argumentos) {
-            Ok(()) => self.salir = true,
-            Err(error) => self.avisar(format!("No se ha abierto Windows Terminal: {error}")),
+            Ok(()) => {
+                diagnostico::anotar("tecla w: lanzamiento correcto; esta instancia sale");
+                self.salir = true;
+            }
+            Err(error) => {
+                diagnostico::anotar(format!("tecla w: {error}; esta instancia sigue"));
+                self.avisar(format!("No se ha abierto Windows Terminal: {error}"));
+            }
         }
     }
 

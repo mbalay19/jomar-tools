@@ -217,21 +217,20 @@ fn dibujar_pie(frame: &mut Frame, area: Rect, app: &App) {
         );
         return;
     }
-    let linea = if app.procesos.editando_filtro {
-        atajos(&[("Enter", "aplicar"), ("Esc", "quitar filtro")])
+    let mut pares: Vec<(&str, &str)> = if app.procesos.editando_filtro {
+        vec![("Enter", "aplicar"), ("Esc", "quitar filtro")]
     } else if app.foco == Foco::Menu {
-        atajos(&[
+        vec![
             (&flechas, "sección"),
             ("Enter", "entrar"),
             ("1-9", "saltar"),
             ("r", "refrescar"),
             ("e", "exportar"),
-            ("a", "admin"),
             ("?", "ayuda"),
             ("q", "salir"),
-        ])
+        ]
     } else if app.seccion == Seccion::Procesos {
-        atajos(&[
+        vec![
             (&flechas, "mover"),
             ("/", "filtrar"),
             ("c m n p", "ordenar"),
@@ -239,16 +238,23 @@ fn dibujar_pie(frame: &mut Frame, area: Rect, app: &App) {
             ("Esc", "menú"),
             ("?", "ayuda"),
             ("q", "salir"),
-        ])
+        ]
     } else {
-        atajos(&[
+        vec![
             (&flechas_y_paginas, "desplazar"),
             ("Esc", "menú"),
             ("e", "exportar"),
             ("?", "ayuda"),
             ("q", "salir"),
-        ])
+        ]
     };
+    // Mientras no se sea administrador, la forma de serlo está siempre a la
+    // vista (salvo al escribir el filtro, donde la «a» es una letra más).
+    if !app.admin && !app.procesos.editando_filtro {
+        let antes_de_ayuda = pares.len().saturating_sub(2);
+        pares.insert(antes_de_ayuda, ("a", "admin"));
+    }
+    let linea = atajos(&pares);
     frame.render_widget(Paragraph::new(linea), area);
 }
 
@@ -683,6 +689,75 @@ mod tests {
         assert!(texto.contains(AVISO_WT), "{texto}");
         // Los atajos siguen visibles en su propia línea.
         assert!(texto.contains("q salir"), "{texto}");
+    }
+
+    #[test]
+    fn sin_elevar_el_pie_ofrece_admin_en_todas_las_secciones() {
+        let (mut app, _rx) = app_de_ejemplo();
+        for foco in [Foco::Menu, Foco::Contenido] {
+            app.foco = foco;
+            for seccion in Seccion::TODAS {
+                app.seccion = seccion;
+                app.admin = false;
+                let pie = pintar(&mut app, 120, 36);
+                let pie = pie.lines().last().expect("pie");
+                assert!(pie.contains(" a admin "), "{seccion:?} {foco:?}: {pie}");
+                app.admin = true;
+                let pie = pintar(&mut app, 120, 36);
+                let pie = pie.lines().last().expect("pie");
+                assert!(!pie.contains(" a admin "), "{seccion:?} {foco:?}: {pie}");
+            }
+        }
+    }
+
+    #[test]
+    fn el_antivirus_residual_se_avisa_en_resumen_y_en_seguridad() {
+        use jomar_core::types::Antivirus;
+
+        let sondas = crate::app::pruebas::sondas_de_ejemplo()
+            .into_iter()
+            .map(|sonda| -> crate::sondas::Sonda {
+                if sonda.id() == id::ANTIVIRUS {
+                    Arc::new(SondaFija {
+                        id: id::ANTIVIRUS,
+                        respuesta: Ok(crate::sondas::Datos::Antivirus(vec![
+                            Antivirus {
+                                nombre: "Windows Defender".into(),
+                                estado_producto: 0x06_1100,
+                                activado: true,
+                                actualizado: true,
+                            },
+                            Antivirus {
+                                nombre: "McAfee".into(),
+                                estado_producto: 0x34_4000,
+                                activado: false,
+                                actualizado: true,
+                            },
+                        ])),
+                    })
+                } else {
+                    sonda
+                }
+            })
+            .collect();
+        let (mut app, _rx) = app_con_sondas(sondas);
+        app.lanzar_sondas();
+        assert!(app.esperar_sondas(Duration::from_secs(10)));
+        for seccion in [Seccion::Resumen, Seccion::Seguridad] {
+            app.seccion = seccion;
+            let texto = pintar(&mut app, 120, 60);
+            // En el Resumen el texto se reparte en varias líneas.
+            let seguido: String = texto.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(
+                texto.contains("Antivirus de terceros")
+                    && seguido.contains("McAfee")
+                    && seguido.to_lowercase().contains("restos de una"),
+                "{seccion:?}:\n{texto}"
+            );
+        }
+        // Con un solo antivirus, activo, no hay nada que avisar.
+        let texto = seccion_de_ejemplo(Seccion::Seguridad);
+        assert!(!texto.contains("Antivirus de terceros"), "{texto}");
     }
 
     #[test]

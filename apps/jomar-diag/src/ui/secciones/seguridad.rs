@@ -1,3 +1,4 @@
+use jomar_core::alerts;
 use jomar_core::types::{
     Actualizacion, Antivirus, Defender, PerfilFirewall, SeguridadSistema, Tpm, VolumenBitlocker,
 };
@@ -181,6 +182,22 @@ fn antivirus(lista: &[Antivirus], lineas: &mut Vec<Line<'static>>) {
             Span::styled(format!("{firmas:<15} "), estilo_firmas),
             Span::styled(format!("estado {:#08X}", a.estado_producto), tema::tenue()),
         ]));
+    }
+    let residuales = alerts::antivirus_residuales(lista);
+    if !residuales.is_empty() {
+        // En dos líneas: la lista de esta sección no ajusta el texto.
+        lineas.push(Line::from(Span::styled(
+            format!(
+                "{} Antivirus de terceros registrado pero desactivado: {}",
+                simbolos::actual().alerta_aviso,
+                residuales.join(", ")
+            ),
+            tema::aviso(),
+        )));
+        lineas.push(Line::from(Span::styled(
+            "  Posibles restos de una instalación anterior.",
+            tema::aviso(),
+        )));
     }
 }
 

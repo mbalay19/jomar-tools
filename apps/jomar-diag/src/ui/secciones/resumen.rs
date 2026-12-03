@@ -3,7 +3,7 @@ use jomar_core::format;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Paragraph, Wrap};
 
 use crate::app::{App, OrdenProcesos, filtrar_y_ordenar};
 use crate::live::Instantanea;
@@ -43,7 +43,11 @@ pub fn dibujar(frame: &mut Frame, area: Rect, app: &mut App) {
     frame.render_widget(Paragraph::new(lineas_procesos(vivo, zona.width)), zona);
 
     let zona = piezas::dibujar_panel(frame, alertas, "Alertas");
-    frame.render_widget(Paragraph::new(lineas_alertas(app, vivo)), zona);
+    // Con ajuste de línea: una alerta larga no debe quedar cortada.
+    frame.render_widget(
+        Paragraph::new(lineas_alertas(app, vivo)).wrap(Wrap { trim: false }),
+        zona,
+    );
 }
 
 fn lineas_sistema(app: &App, vivo: &Instantanea) -> Vec<Line<'static>> {
@@ -138,6 +142,9 @@ pub fn entrada_alertas(app: &App, vivo: &Instantanea) -> EntradaAlertas {
             .filter(|p| p.activado == Some(false))
             .map(|p| p.nombre.clone())
             .collect();
+    }
+    if let Some(Datos::Antivirus(registrados)) = app.datos(id::ANTIVIRUS).as_deref() {
+        entrada.antivirus_residuales = alerts::antivirus_residuales(registrados);
     }
     if let Some(Datos::SeguridadSistema(s)) = app.datos(id::SEGURIDAD_SISTEMA).as_deref() {
         entrada.reinicio_pendiente = Some(s.reinicio_pendiente);

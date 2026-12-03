@@ -7,12 +7,13 @@ mod live;
 mod sondas;
 mod ui;
 
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
-use jomar_core::sistema;
+use jomar_core::{diagnostico, sistema};
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{self, Event};
 use ratatui::{DefaultTerminal, Terminal};
@@ -26,10 +27,72 @@ const ESPERA_EVENTOS: Duration = Duration::from_millis(200);
 
 fn main() -> Result<()> {
     let args = cli::Args::parse();
-    if let Some(destino) = &args.volcado {
-        return volcado(destino);
+    activar_diagnostico(&args);
+    let resultado = match &args.volcado {
+        Some(destino) => volcado(destino),
+        None => ejecutar_tui(),
+    };
+    match &resultado {
+        Ok(()) => diagnostico::anotar("fin: salida normal"),
+        Err(error) => diagnostico::anotar(format!("fin: error: {error:#}")),
     }
-    ejecutar_tui()
+    resultado
+}
+
+/// Activa el registro de diagnóstico si se ha pedido (argumento oculto o
+/// variable de entorno) y anota con qué identidad arranca este proceso.
+fn activar_diagnostico(args: &cli::Args) {
+    let fichero = args.log.clone().or_else(|| {
+        std::env::var_os(diagnostico::VARIABLE)
+            .filter(|valor| !valor.is_empty())
+            .map(PathBuf::from)
+    });
+    let Some(fichero) = fichero else {
+        return;
+    };
+    diagnostico::activar(&fichero);
+    // Un pánico también queda anotado. El hook se instala antes que el de
+    // ratatui, que lo encadena tras restaurar el terminal.
+    let anterior = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        diagnostico::anotar(format!("fin: pánico: {info}"));
+        anterior(info);
+    }));
+    let (padre, nombre_padre) = proceso_padre();
+    diagnostico::anotar(format!(
+        "inicio: jomar-diag {} exe={:?} padre={padre} ({nombre_padre}) elevado={} WT_SESSION={:?} \
+         directorio={:?} argumentos={:?}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::current_exe().unwrap_or_default(),
+        sistema::esta_elevado(),
+        std::env::var_os("WT_SESSION"),
+        std::env::current_dir().unwrap_or_default(),
+        std::env::args_os().skip(1).collect::<Vec<_>>(),
+    ));
+}
+
+/// PID y nombre del proceso padre, para el registro de diagnóstico.
+fn proceso_padre() -> (String, String) {
+    let desconocido = || ("?".to_owned(), "desconocido".to_owned());
+    let Ok(mut sistema) = sysinfo::System::new() else {
+        return desconocido();
+    };
+    sistema.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::All,
+        true,
+        sysinfo::ProcessRefreshKind::nothing(),
+    );
+    let Some(padre) = sistema
+        .process(sysinfo::Pid::from_u32(std::process::id()))
+        .and_then(sysinfo::Process::parent)
+    else {
+        return desconocido();
+    };
+    let nombre = sistema.process(padre).map_or_else(
+        || "ya no existe".to_owned(),
+        |proceso| proceso.name().to_string_lossy().into_owned(),
+    );
+    (padre.to_string(), nombre)
 }
 
 fn ejecutar_tui() -> Result<()> {
@@ -37,6 +100,7 @@ fn ejecutar_tui() -> Result<()> {
     // hook de pánico que restaura el terminal antes de mostrar el mensaje.
     // Con `panic = "abort"` el hook se ejecuta igualmente antes de abortar.
     let mut terminal = ratatui::try_init().context("no se pudo inicializar el terminal")?;
+    diagnostico::anotar("interfaz: terminal inicializado");
     let resultado = bucle(&mut terminal);
     ratatui::restore();
     resultado

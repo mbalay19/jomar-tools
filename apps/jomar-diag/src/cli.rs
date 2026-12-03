@@ -29,6 +29,11 @@ pub struct Args {
     #[arg(long, hide = true, value_name = "FICHERO", num_args = 0..=1, default_missing_value = "-")]
     pub volcado: Option<String>,
 
+    /// Fichero donde anotar el registro de diagnóstico de la propia
+    /// herramienta (equivale a la variable JOMAR_DIAG_LOG).
+    #[arg(long, hide = true, value_name = "FICHERO")]
+    pub log: Option<std::path::PathBuf>,
+
     /// Muestra esta ayuda
     #[arg(short = 'h', long = "help", action = ArgAction::Help)]
     ayuda: Option<bool>,
@@ -61,11 +66,23 @@ mod tests {
     }
 
     #[test]
+    fn registro_de_diagnostico_oculto() {
+        let args = Args::try_parse_from(["jomar-diag", "--log", "E:\\mis registros\\d.log"])
+            .expect("con registro");
+        assert_eq!(
+            args.log.as_deref(),
+            Some(std::path::Path::new("E:\\mis registros\\d.log"))
+        );
+        assert_eq!(Args::try_parse_from(["jomar-diag"]).expect("sin").log, None);
+    }
+
+    #[test]
     fn la_ayuda_esta_en_castellano() {
         let ayuda = Args::command().render_help().to_string();
         assert!(ayuda.contains("Uso:"));
         assert!(ayuda.contains("Muestra esta ayuda"));
         assert!(!ayuda.contains("Print help"));
         assert!(!ayuda.contains("volcado"));
+        assert!(!ayuda.contains("--log"));
     }
 }
