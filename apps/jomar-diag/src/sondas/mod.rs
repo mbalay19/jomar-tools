@@ -9,10 +9,10 @@ use jomar_core::error::ErrorSonda;
 use jomar_core::probe::{Contexto, Probe};
 use jomar_core::sistema;
 use jomar_core::types::{
-    Actualizacion, Antivirus, Bateria, Conexion, ConfigRed, Defender, DiscoFisico,
-    DispositivoConError, FiabilidadDisco, Hardware, Impresora, MemoriaFisica, MiembroGrupo, Perfil,
-    PerfilFirewall, Proxy, PuertoEscucha, SeguridadSistema, Sesion, Tpm, UnidadRed, Union,
-    UsuarioActual, UsuarioLocal, Video, VolumenBitlocker, Wifi,
+    Activacion, Actualizacion, Antivirus, Bateria, Conexion, ConfigRed, Defender, DiscoFisico,
+    DispositivoConError, FiabilidadDisco, Hardware, Impresora, MemoriaFisica, MiembroGrupo, Office,
+    Perfil, PerfilFirewall, Programa, Proxy, PuertoEscucha, SeguridadSistema, Sesion, Tpm,
+    UnidadRed, Union, UsuarioActual, UsuarioLocal, Video, VolumenBitlocker, Wifi, Windows,
 };
 
 use crate::app::Seccion;
@@ -47,6 +47,10 @@ pub mod id {
     pub const BATERIAS: &str = "baterias";
     pub const IMPRESORAS: &str = "impresoras";
     pub const DISPOSITIVOS: &str = "dispositivos";
+    pub const WINDOWS: &str = "windows";
+    pub const ACTIVACION: &str = "activacion";
+    pub const OFFICE: &str = "office";
+    pub const PROGRAMAS: &str = "programas";
 }
 
 /// Datos que puede devolver una sonda.
@@ -82,6 +86,11 @@ pub enum Datos {
     Baterias(Vec<Bateria>),
     Impresoras(Vec<Impresora>),
     Dispositivos(Vec<DispositivoConError>),
+    Windows(Windows),
+    Activacion(Activacion),
+    /// `None` si no hay un Office de «Hacer clic y ejecutar» instalado.
+    Office(Option<Office>),
+    Programas(Vec<Programa>),
 }
 
 pub type Sonda = Arc<dyn Probe<Datos>>;
@@ -157,11 +166,18 @@ pub fn todas(config: &Config) -> Vec<Sonda> {
         consulta(id::IMPRESORAS, || {
             sistema::impresoras().map(Datos::Impresoras)
         }),
+        consulta(id::WINDOWS, || sistema::windows().map(Datos::Windows)),
+        consulta(id::OFFICE, || sistema::office().map(Datos::Office)),
+        consulta(id::PROGRAMAS, || sistema::programas().map(Datos::Programas)),
         consulta(id::ACTUALIZACIONES, || {
             sistema::actualizaciones().map(Datos::Actualizaciones)
         }),
         consulta(id::FIABILIDAD_DISCOS, || {
             sistema::fiabilidad_discos().map(Datos::FiabilidadDiscos)
+        }),
+        // La más lenta de todas (varios segundos): al final de la cola.
+        consulta(id::ACTIVACION, || {
+            sistema::activacion().map(Datos::Activacion)
         }),
     ]
 }
@@ -212,6 +228,7 @@ pub fn de_seccion(seccion: Seccion) -> &'static [&'static str] {
             id::IMPRESORAS,
             id::DISPOSITIVOS,
         ],
+        Seccion::Software => &[id::WINDOWS, id::ACTIVACION, id::OFFICE, id::PROGRAMAS],
         _ => &[],
     }
 }

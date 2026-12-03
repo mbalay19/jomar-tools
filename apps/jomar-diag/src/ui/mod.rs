@@ -180,6 +180,7 @@ fn dibujar_contenido(frame: &mut Frame, area: Rect, app: &mut App) {
         Seccion::Usuarios => secciones::usuarios::dibujar(frame, interior, app),
         Seccion::Seguridad => secciones::seguridad::dibujar(frame, interior, app),
         Seccion::Hardware => secciones::hardware::dibujar(frame, interior, app),
+        Seccion::Software => secciones::software::dibujar(frame, interior, app),
         _ => piezas::no_disponible(frame, interior),
     }
 }
@@ -218,7 +219,7 @@ fn dibujar_pie(frame: &mut Frame, area: Rect, app: &App) {
         );
         return;
     }
-    let mut pares: Vec<(&str, &str)> = if app.procesos.editando_filtro {
+    let mut pares: Vec<(&str, &str)> = if app.editando_filtro() {
         vec![("Enter", "aplicar"), ("Esc", "quitar filtro")]
     } else if app.foco == Foco::Menu {
         vec![
@@ -240,6 +241,15 @@ fn dibujar_pie(frame: &mut Frame, area: Rect, app: &App) {
             ("?", "ayuda"),
             ("q", "salir"),
         ]
+    } else if app.seccion == Seccion::Software {
+        vec![
+            (&flechas_y_paginas, "desplazar"),
+            ("/", "buscar"),
+            ("Esc", "menú"),
+            ("e", "exportar"),
+            ("?", "ayuda"),
+            ("q", "salir"),
+        ]
     } else {
         vec![
             (&flechas_y_paginas, "desplazar"),
@@ -251,7 +261,7 @@ fn dibujar_pie(frame: &mut Frame, area: Rect, app: &App) {
     };
     // Mientras no se sea administrador, la forma de serlo está siempre a la
     // vista (salvo al escribir el filtro, donde la «a» es una letra más).
-    if !app.admin && !app.procesos.editando_filtro {
+    if !app.admin && !app.editando_filtro() {
         let antes_de_ayuda = pares.len().saturating_sub(2);
         pares.insert(antes_de_ayuda, ("a", "admin"));
     }
@@ -276,7 +286,7 @@ fn dibujar_ayuda(frame: &mut Frame, area: Rect) {
     let moverse = format!("{} {}  j k", s.arriba, s.abajo);
     let entrar = format!("Enter  {}", s.derecha);
     let volver = format!("Esc  {}", s.izquierda);
-    let atajos: [(&str, &str); 16] = [
+    let atajos: [(&str, &str); 17] = [
         (&moverse, "Moverse por el menú o desplazar el contenido"),
         (&entrar, "Entrar en el contenido de la sección"),
         (&volver, "Volver al menú"),
@@ -299,6 +309,7 @@ fn dibujar_ayuda(frame: &mut Frame, area: Rect) {
             "k",
             "Procesos: finalizar el seleccionado (pide confirmación)",
         ),
+        ("/", "Software: buscar por programa o editor"),
     ];
     let lineas: Vec<Line> = atajos
         .iter()
@@ -738,6 +749,91 @@ mod tests {
         ] {
             assert!(texto.contains(esperado), "falta «{esperado}» en:\n{texto}");
         }
+    }
+
+    #[test]
+    fn software_muestra_windows_office_y_programas() {
+        let texto = seccion_de_ejemplo(Seccion::Software);
+        for esperado in [
+            "Microsoft Windows 11 Pro",
+            "24H2 · compilación 26100.2314 · 64 bits",
+            "Professional",
+            "2025-01-10",
+            "√ activado  licencia OEM (de fábrica) · clave acabada en 3V66T",
+            "Aplicaciones de Microsoft 365 para negocios",
+            "16.0.18129.20158",
+            "Canal actual",
+            "x64 · es-es",
+            "desactivadas",
+            "Pulsa / para buscar   3 programas",
+            "7-Zip 24.08 (x64)",
+            "Google Chrome",
+            "Google LLC",
+            "2026-11-02",
+            "usuario",
+        ] {
+            assert!(texto.contains(esperado), "falta «{esperado}» en:\n{texto}");
+        }
+        // Sin elevar, el pie de la sección ofrece la búsqueda.
+        let (mut app, _rx) = app_de_ejemplo();
+        app.seccion = Seccion::Software;
+        app.foco = Foco::Contenido;
+        let texto = pintar(&mut app, 120, 36);
+        assert!(texto.contains("/ buscar"), "{texto}");
+    }
+
+    #[test]
+    fn la_busqueda_de_software_deja_solo_los_programas_que_coinciden() {
+        let (mut app, _rx) = app_de_ejemplo();
+        app.seccion = Seccion::Software;
+        app.foco = Foco::Contenido;
+        app.software.editando_filtro = true;
+        app.software.filtro = "goo".into();
+        let texto = pintar(&mut app, 120, 36);
+        assert!(texto.contains("Buscar: goo"), "{texto}");
+        assert!(texto.contains("1 de 3 programas"), "{texto}");
+        assert!(texto.contains("Google Chrome"), "{texto}");
+        assert!(!texto.contains("7-Zip"), "{texto}");
+        // Al buscar se ocultan Windows y Microsoft 365.
+        assert!(!texto.contains("Canal actual"), "{texto}");
+        // Mientras se escribe, el pie no ofrece «a admin»: es una letra más.
+        let pie = texto.lines().last().expect("pie");
+        assert!(
+            pie.contains("Enter aplicar") && !pie.contains(" a admin "),
+            "{pie}"
+        );
+
+        app.software.filtro = "nada que coincida".into();
+        let texto = pintar(&mut app, 120, 36);
+        assert!(texto.contains("Ningún programa coincide"), "{texto}");
+    }
+
+    #[test]
+    fn software_explica_la_falta_de_office_y_de_licencia() {
+        use crate::sondas::Datos;
+
+        let sondas = crate::app::pruebas::sondas_de_ejemplo()
+            .into_iter()
+            .map(|sonda| -> crate::sondas::Sonda {
+                let respuesta = match sonda.id() {
+                    id::OFFICE => Ok(Datos::Office(None)),
+                    id::ACTIVACION => Err(ErrorSonda::RequiereAdmin),
+                    _ => return sonda,
+                };
+                Arc::new(SondaFija {
+                    id: sonda.id(),
+                    respuesta,
+                })
+            })
+            .collect();
+        let (mut app, _rx) = app_con_sondas(sondas);
+        app.lanzar_sondas();
+        assert!(app.esperar_sondas(Duration::from_secs(10)));
+        app.seccion = Seccion::Software;
+        let texto = pintar(&mut app, 140, 90);
+        assert!(texto.contains("No está instalado."), "{texto}");
+        assert!(texto.contains("requiere administrador"), "{texto}");
+        assert!(!texto.contains("error:"), "{texto}");
     }
 
     #[test]

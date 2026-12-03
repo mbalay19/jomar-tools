@@ -75,6 +75,19 @@ pub fn texto_tenue(texto: impl Into<String>) -> Line<'static> {
     Line::from(Span::styled(texto.into(), tema::tenue()))
 }
 
+/// Recorta un texto a `ancho` caracteres; si no cabe, termina en puntos
+/// suspensivos para que se note que sigue.
+pub fn recortar(texto: &str, ancho: usize) -> String {
+    if texto.chars().count() <= ancho {
+        return texto.to_owned();
+    }
+    let elipsis = simbolos::actual().elipsis;
+    let visibles = ancho.saturating_sub(elipsis.chars().count());
+    let mut recortado: String = texto.chars().take(visibles).collect();
+    recortado.push_str(elipsis);
+    recortado
+}
+
 /// Párrafo con desplazamiento vertical. Acota `desplazamiento` al contenido
 /// real, de modo que la tecla Fin puede pedir «lo máximo» sin más.
 pub fn parrafo_desplazable(

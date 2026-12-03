@@ -358,6 +358,119 @@ pub fn problema_dispositivo(codigo: u32) -> &'static str {
     }
 }
 
+/// Canal por el que se obtuvo la licencia de Windows, a partir de la
+/// descripción de `SoftwareLicensingProduct` («Windows(R) Operating
+/// System, OEM_DM channel»).
+pub fn canal_licencia(descripcion: &str) -> &'static str {
+    let descripcion = descripcion.to_uppercase();
+    if descripcion.contains("OEM") {
+        "OEM (de fábrica)"
+    } else if descripcion.contains("RETAIL") {
+        "comercial (retail)"
+    } else if descripcion.contains("VOLUME_KMS") {
+        "por volumen (KMS)"
+    } else if descripcion.contains("VOLUME_MAK") {
+        "por volumen (MAK)"
+    } else if descripcion.contains("VOLUME") {
+        "por volumen"
+    } else {
+        ""
+    }
+}
+
+/// Canal de actualizaciones de Microsoft 365 a partir de la URL de su
+/// origen de instalación, que termina en el identificador del canal.
+pub fn canal_office(url: &str) -> &'static str {
+    let identificador = url
+        .trim()
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match identificador.as_str() {
+        "492350f6-3a01-4f97-b9c0-c7c6ddf67d60" => "Canal actual",
+        "64256afe-f5d9-4f86-8936-8840a6a4f5be" => "Canal actual (versión preliminar)",
+        "55336b82-a18d-4dd6-b5f6-9e5095c314a6" => "Canal empresarial mensual",
+        "7ffbc6bf-bc32-4f92-8982-f9dd17fd3114" => "Canal empresarial semestral",
+        "b8f9b850-328d-4355-9145-c59439a0c4cf" => {
+            "Canal empresarial semestral (versión preliminar)"
+        }
+        "5440fd1f-7ecb-4221-8110-145efaa6372f" => "Canal beta",
+        "f2e724c1-748f-4b47-8fb8-8e0d210e9208" => "LTSC 2019",
+        "5030841d-c919-4594-8d2d-84ae4f96e58e" => "LTSC 2021",
+        "7983bac0-e531-40cf-be00-fd24fe66619c" => "LTSC 2024",
+        _ => "canal desconocido",
+    }
+}
+
+/// Nombres legibles de los productos de Office instalados, a partir de
+/// `ProductReleaseIds` («O365BusinessRetail,VisioProRetail»). Los que no
+/// se conocen se dejan con su identificador.
+pub fn productos_office(identificadores: &str) -> Vec<String> {
+    identificadores
+        .split(',')
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(|id| {
+            match id {
+                "O365BusinessRetail" => "Aplicaciones de Microsoft 365 para negocios",
+                "O365ProPlusRetail" => "Aplicaciones de Microsoft 365 para empresas",
+                "O365HomePremRetail" => "Microsoft 365 (Familia o Personal)",
+                "ProPlus2019Volume" | "ProPlus2019Retail" => "Office Profesional Plus 2019",
+                "ProPlus2021Volume" | "ProPlus2021Retail" => "Office Profesional Plus 2021",
+                "ProPlus2024Volume" | "ProPlus2024Retail" => "Office Profesional Plus 2024",
+                "HomeBusiness2019Retail" => "Office Hogar y Empresas 2019",
+                "HomeBusiness2021Retail" => "Office Hogar y Empresas 2021",
+                "HomeBusiness2024Retail" => "Office Hogar y Empresas 2024",
+                "HomeStudent2019Retail" => "Office Hogar y Estudiantes 2019",
+                "HomeStudent2021Retail" => "Office Hogar y Estudiantes 2021",
+                "VisioProRetail" | "VisioPro2021Retail" => "Visio Profesional",
+                "VisioStdRetail" => "Visio Estándar",
+                "ProjectProRetail" | "ProjectPro2021Retail" => "Project Profesional",
+                "ProjectStdRetail" => "Project Estándar",
+                "AccessRuntimeRetail" => "Access Runtime",
+                "OneNoteFreeRetail" | "OneNoteRetail" => "OneNote",
+                otro => otro,
+            }
+            .to_owned()
+        })
+        .collect()
+}
+
+/// Decide si una entrada de la lista de programas del registro es un
+/// programa de cara al usuario, con el mismo criterio que «Aplicaciones
+/// instaladas»: fuera los componentes del sistema, las actualizaciones y
+/// los parches de otro programa.
+pub fn programa_visible(
+    componente_del_sistema: Option<u32>,
+    clave_padre: Option<&str>,
+    tipo_de_version: Option<&str>,
+) -> bool {
+    let es_parche = tipo_de_version.is_some_and(|tipo| {
+        let tipo = tipo.to_ascii_lowercase();
+        tipo.contains("update") || tipo.contains("hotfix") || tipo.contains("patch")
+    });
+    componente_del_sistema != Some(1) && clave_padre.is_none() && !es_parche
+}
+
+/// Fecha de instalación de un programa (`AAAAMMDD` en el registro) como
+/// `AAAA-MM-DD`; `None` si no tiene ese formato.
+pub fn fecha_instalacion(texto: &str) -> Option<String> {
+    let texto = texto.trim();
+    if texto.len() != 8 || !texto.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (anio, mes, dia) = (&texto[..4], &texto[4..6], &texto[6..]);
+    let en_rango = |valor: &str, minimo: u32, maximo: u32| {
+        valor
+            .parse::<u32>()
+            .is_ok_and(|n| (minimo..=maximo).contains(&n))
+    };
+    (en_rango(anio, 1990, 9999) && en_rango(mes, 1, 12) && en_rango(dia, 1, 31))
+        .then(|| format!("{anio}-{mes}-{dia}"))
+}
+
 /// Estado de un adaptador Wi-Fi (`WLAN_INTERFACE_STATE`).
 pub fn estado_wifi(valor: i32) -> &'static str {
     match valor {
@@ -614,6 +727,78 @@ mod tests {
         assert_eq!(problema_dispositivo(28), "sin controlador instalado");
         assert_eq!(problema_dispositivo(22), "desactivado");
         assert_eq!(problema_dispositivo(999), "problema desconocido");
+    }
+
+    #[test]
+    fn canal_de_la_licencia_de_windows() {
+        assert_eq!(
+            canal_licencia("Windows(R) Operating System, OEM_DM channel"),
+            "OEM (de fábrica)"
+        );
+        assert_eq!(
+            canal_licencia("Windows(R) Operating System, RETAIL channel"),
+            "comercial (retail)"
+        );
+        assert_eq!(
+            canal_licencia("Windows(R) Operating System, VOLUME_KMSCLIENT channel"),
+            "por volumen (KMS)"
+        );
+        assert_eq!(
+            canal_licencia("Windows(R) Operating System, VOLUME_MAK channel"),
+            "por volumen (MAK)"
+        );
+        assert_eq!(canal_licencia(""), "");
+    }
+
+    #[test]
+    fn canal_y_productos_de_office() {
+        assert_eq!(
+            canal_office("http://officecdn.microsoft.com/pr/492350f6-3a01-4f97-b9c0-c7c6ddf67d60"),
+            "Canal actual"
+        );
+        // Con barra final y en mayúsculas.
+        assert_eq!(
+            canal_office("http://officecdn.microsoft.com/pr/55336B82-A18D-4DD6-B5F6-9E5095C314A6/"),
+            "Canal empresarial mensual"
+        );
+        assert_eq!(
+            canal_office("http://officecdn.microsoft.com/pr/7ffbc6bf-bc32-4f92-8982-f9dd17fd3114"),
+            "Canal empresarial semestral"
+        );
+        assert_eq!(canal_office(""), "canal desconocido");
+        assert_eq!(canal_office("\\\\servidor\\office"), "canal desconocido");
+
+        assert_eq!(
+            productos_office("O365BusinessRetail, VisioProRetail"),
+            [
+                "Aplicaciones de Microsoft 365 para negocios",
+                "Visio Profesional"
+            ]
+        );
+        assert_eq!(productos_office("AlgoNuevoRetail"), ["AlgoNuevoRetail"]);
+        assert!(productos_office("").is_empty());
+        assert!(productos_office(" , ").is_empty());
+    }
+
+    #[test]
+    fn filtro_y_fecha_de_los_programas_instalados() {
+        assert!(programa_visible(None, None, None));
+        assert!(programa_visible(Some(0), None, Some("Product")));
+        // Componente del sistema, parche de otro programa y actualización.
+        assert!(!programa_visible(Some(1), None, None));
+        assert!(!programa_visible(None, Some("Office16.PROPLUS"), None));
+        assert!(!programa_visible(None, None, Some("Security Update")));
+        assert!(!programa_visible(None, None, Some("Hotfix")));
+
+        assert_eq!(fecha_instalacion("20261126").as_deref(), Some("2026-11-26"));
+        assert_eq!(
+            fecha_instalacion(" 20250305 ").as_deref(),
+            Some("2025-03-05")
+        );
+        assert_eq!(fecha_instalacion("2026-11-26"), None);
+        assert_eq!(fecha_instalacion("20261340"), None);
+        assert_eq!(fecha_instalacion(""), None);
+        assert_eq!(fecha_instalacion("ññññ"), None);
     }
 
     #[test]

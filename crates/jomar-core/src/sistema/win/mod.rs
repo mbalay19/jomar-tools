@@ -8,6 +8,7 @@ mod hardware;
 mod red;
 mod registro;
 mod seguridad;
+mod software;
 mod union;
 mod usuarios;
 mod wmi;
@@ -33,6 +34,7 @@ pub use red::{config_red, proxy, puertos_escucha, unidades_red, wifi};
 pub use seguridad::{
     actualizaciones, antivirus, bitlocker, defender, firewall, seguridad_sistema, tpm,
 };
+pub use software::{activacion, office, programas, windows};
 pub use union::union;
 pub use usuarios::{administradores, perfiles, sesiones, usuario_actual, usuarios_locales};
 
@@ -342,6 +344,28 @@ mod tests {
         // Sin elevación deben responder «requiere administrador», no fallar.
         responde(&bitlocker());
         responde(&tpm());
+    }
+
+    #[test]
+    fn software_sin_fallos_inesperados() {
+        let windows = windows().expect("Windows");
+        assert!(windows.nombre.contains("Windows"), "{windows:?}");
+        assert!(
+            windows
+                .compilacion
+                .starts_with(|c: char| c.is_ascii_digit())
+        );
+        responde(&activacion());
+        office().expect("Office");
+        let programas = programas().expect("programas");
+        assert!(!programas.is_empty());
+        assert!(programas.iter().all(|p| !p.nombre.is_empty()));
+        // Orden alfabético sin distinguir mayúsculas.
+        assert!(
+            programas
+                .windows(2)
+                .all(|par| par[0].nombre.to_lowercase() <= par[1].nombre.to_lowercase())
+        );
     }
 
     #[test]

@@ -128,6 +128,13 @@ pub struct VistaProcesos {
     pub pagina: usize,
 }
 
+/// Estado de la búsqueda de programas en la sección Software.
+#[derive(Debug, Default)]
+pub struct VistaSoftware {
+    pub filtro: String,
+    pub editando_filtro: bool,
+}
+
 /// Proceso pendiente de confirmación para finalizarlo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Confirmacion {
@@ -161,6 +168,7 @@ pub struct App {
     /// Desplazamiento vertical de cada sección de texto.
     pub desplazamiento: [usize; Seccion::TODAS.len()],
     pub procesos: VistaProcesos,
+    pub software: VistaSoftware,
     pub confirmacion: Option<Confirmacion>,
     aviso: Option<(String, Instant)>,
     peticiones: Sender<Peticion>,
@@ -209,6 +217,7 @@ impl App {
                 tabla: TableState::default(),
                 pagina: PAGINA,
             },
+            software: VistaSoftware::default(),
             confirmacion: None,
             aviso: None,
             peticiones,
@@ -267,6 +276,12 @@ impl App {
                 self.avisar(format!("No se ha abierto Windows Terminal: {error}"));
             }
         }
+    }
+
+    /// Se está escribiendo en un cuadro de filtro o de búsqueda: las
+    /// teclas son texto y no atajos.
+    pub fn editando_filtro(&self) -> bool {
+        self.procesos.editando_filtro || self.software.editando_filtro
     }
 
     /// Encola todas las sondas. Se van resolviendo en segundo plano.
@@ -428,6 +443,8 @@ impl App {
             }
         } else if self.procesos.editando_filtro {
             self.tecla_filtro(tecla.code);
+        } else if self.software.editando_filtro {
+            self.tecla_busqueda(tecla.code);
         } else if !self.tecla_global(tecla.code) {
             match self.foco {
                 Foco::Menu => self.tecla_menu(tecla.code),
@@ -469,6 +486,24 @@ impl App {
             _ => return,
         }
         self.resincronizar_seleccion();
+    }
+
+    /// Teclas mientras se escribe la búsqueda de programas.
+    fn tecla_busqueda(&mut self, codigo: KeyCode) {
+        match codigo {
+            KeyCode::Enter => self.software.editando_filtro = false,
+            KeyCode::Esc => {
+                self.software.filtro.clear();
+                self.software.editando_filtro = false;
+            }
+            KeyCode::Backspace => {
+                self.software.filtro.pop();
+            }
+            KeyCode::Char(c) => self.software.filtro.push(c),
+            _ => return,
+        }
+        // La lista cambia entera: se vuelve a enseñar desde arriba.
+        self.desplazamiento[Seccion::Software.indice()] = 0;
     }
 
     /// Atajos que valen en cualquier foco. Devuelve `true` si consumió la tecla.
@@ -513,6 +548,11 @@ impl App {
         }
         if self.seccion == Seccion::Procesos {
             self.tecla_procesos(codigo);
+            return;
+        }
+        if self.seccion == Seccion::Software && codigo == KeyCode::Char('/') {
+            self.software.editando_filtro = true;
+            self.desplazamiento[Seccion::Software.indice()] = 0;
             return;
         }
         let d = &mut self.desplazamiento[self.seccion.indice()];
@@ -619,12 +659,12 @@ pub(crate) mod pruebas {
     use jomar_core::error::ErrorSonda;
     use jomar_core::probe::Probe;
     use jomar_core::types::{
-        Actualizacion, Antivirus, Bateria, Bios, Conexion, ConexionWifi, ConfigRed, Defender,
-        DiscoFisico, DispositivoConError, Equipo, EstadoAd, FiabilidadDisco, Grafica, Hardware,
-        Impresora, MemoriaFisica, MiembroGrupo, ModuloRam, Monitor, Perfil, PerfilFirewall,
-        PlacaBase, Procesador, Proxy, PuertoEscucha, SaludDisco, SeguridadSistema, Sesion,
-        TipoEntra, Tpm, UnidadRed, Union, UnionEntra, UsuarioActual, UsuarioLocal, Video,
-        VolumenBitlocker, Wifi,
+        Activacion, Actualizacion, Antivirus, Bateria, Bios, Conexion, ConexionWifi, ConfigRed,
+        Defender, DiscoFisico, DispositivoConError, Equipo, EstadoAd, EstadoLicencia,
+        FiabilidadDisco, Grafica, Hardware, Impresora, MemoriaFisica, MiembroGrupo, ModuloRam,
+        Monitor, Office, OrigenPrograma, Perfil, PerfilFirewall, PlacaBase, Procesador, Programa,
+        Proxy, PuertoEscucha, SaludDisco, SeguridadSistema, Sesion, TipoEntra, Tpm, UnidadRed,
+        Union, UnionEntra, UsuarioActual, UsuarioLocal, Video, VolumenBitlocker, Wifi, Windows,
     };
 
     use super::*;
@@ -1160,6 +1200,63 @@ pub(crate) mod pruebas {
                     },
                 ]),
             ),
+            fija(
+                id::WINDOWS,
+                Datos::Windows(Windows {
+                    nombre: "Microsoft Windows 11 Pro".into(),
+                    edicion: "Professional".into(),
+                    version: "24H2".into(),
+                    compilacion: "26100.2314".into(),
+                    arquitectura: "64 bits".into(),
+                    instalado_el: Some("2025-01-10".into()),
+                }),
+            ),
+            fija(
+                id::ACTIVACION,
+                Datos::Activacion(Activacion {
+                    estado: EstadoLicencia::Activado,
+                    producto: "Windows(R), Professional edition".into(),
+                    canal: "OEM (de fábrica)".into(),
+                    clave_parcial: "3V66T".into(),
+                }),
+            ),
+            fija(
+                id::OFFICE,
+                Datos::Office(Some(Office {
+                    productos: vec!["Aplicaciones de Microsoft 365 para negocios".into()],
+                    version: "16.0.18129.20158".into(),
+                    canal: "Canal actual".into(),
+                    arquitectura: "x64".into(),
+                    idioma: "es-es".into(),
+                    actualizaciones: Some(false),
+                })),
+            ),
+            fija(
+                id::PROGRAMAS,
+                Datos::Programas(vec![
+                    Programa {
+                        nombre: "7-Zip 24.08 (x64)".into(),
+                        version: "24.08".into(),
+                        editor: "Igor Pavlov".into(),
+                        instalado_el: String::new(),
+                        origen: OrigenPrograma::Equipo64,
+                    },
+                    Programa {
+                        nombre: "Google Chrome".into(),
+                        version: "131.0.6778.86".into(),
+                        editor: "Google LLC".into(),
+                        instalado_el: "2026-11-02".into(),
+                        origen: OrigenPrograma::Equipo64,
+                    },
+                    Programa {
+                        nombre: "Zoom Workplace".into(),
+                        version: "6.2.11".into(),
+                        editor: "Zoom Video Communications, Inc.".into(),
+                        instalado_el: "2026-10-15".into(),
+                        origen: OrigenPrograma::Usuario,
+                    },
+                ]),
+            ),
         ]
     }
 
@@ -1284,6 +1381,38 @@ pub(crate) mod pruebas {
             rx.try_recv(),
             Ok(Peticion::FinalizarProceso(1200))
         ));
+    }
+
+    #[test]
+    fn la_busqueda_de_software_se_escribe_se_aplica_y_se_quita() {
+        let (mut app, _rx) = app_con_datos();
+        app.seccion = Seccion::Software;
+        app.foco = Foco::Contenido;
+        app.desplazamiento[Seccion::Software.indice()] = 7;
+        pulsar(&mut app, KeyCode::Char('/'));
+        assert!(app.software.editando_filtro && app.editando_filtro());
+        // La lista vuelve arriba para enseñar los resultados.
+        assert_eq!(app.desplazamiento[Seccion::Software.indice()], 0);
+        // Mientras se escribe, las letras de los atajos son texto.
+        for letra in "aqe".chars() {
+            pulsar(&mut app, KeyCode::Char(letra));
+        }
+        assert_eq!(app.software.filtro, "aqe");
+        assert!(!app.salir);
+        pulsar(&mut app, KeyCode::Backspace);
+        pulsar(&mut app, KeyCode::Enter);
+        assert_eq!(app.software.filtro, "aq");
+        assert!(!app.editando_filtro());
+        // Con la búsqueda aplicada, las flechas vuelven a desplazar.
+        pulsar(&mut app, KeyCode::Down);
+        assert_eq!(app.desplazamiento[Seccion::Software.indice()], 1);
+        pulsar(&mut app, KeyCode::Char('/'));
+        pulsar(&mut app, KeyCode::Esc);
+        assert!(app.software.filtro.is_empty() && !app.editando_filtro());
+        // En otra sección «/» no abre la búsqueda.
+        app.seccion = Seccion::Hardware;
+        pulsar(&mut app, KeyCode::Char('/'));
+        assert!(!app.editando_filtro());
     }
 
     #[test]

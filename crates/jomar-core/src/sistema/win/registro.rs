@@ -30,6 +30,40 @@ fn abrir(ruta: &str) -> Option<RegKey> {
     abrir_en(Raiz::Maquina, ruta)
 }
 
+/// Clave abierta para leer de ella varios valores sin reabrirla cada vez.
+pub struct Clave(RegKey);
+
+/// Abre una clave; `None` si no existe o no es legible.
+pub fn abrir_clave(raiz: Raiz, ruta: &str) -> Option<Clave> {
+    abrir_en(raiz, ruta).map(Clave)
+}
+
+impl Clave {
+    /// Valor de texto sin espacios sobrantes; `None` si no existe, no es
+    /// de texto o está vacío.
+    pub fn texto(&self, valor: &str) -> Option<String> {
+        let texto: String = self.0.get_value(valor).ok()?;
+        let texto = texto.trim();
+        (!texto.is_empty()).then(|| texto.to_owned())
+    }
+
+    pub fn dword(&self, valor: &str) -> Option<u32> {
+        self.0.get_value(valor).ok()
+    }
+
+    /// Nombres de las subclaves.
+    pub fn subclaves(&self) -> Vec<String> {
+        self.0.enum_keys().filter_map(Result::ok).collect()
+    }
+
+    pub fn subclave(&self, nombre: &str) -> Option<Clave> {
+        self.0
+            .open_subkey_with_flags(nombre, KEY_READ)
+            .ok()
+            .map(Clave)
+    }
+}
+
 /// Valor DWORD de una clave de HKLM; `None` si no existe o no es legible.
 pub fn dword(ruta: &str, valor: &str) -> Option<u32> {
     abrir(ruta)?.get_value(valor).ok()
@@ -38,15 +72,13 @@ pub fn dword(ruta: &str, valor: &str) -> Option<u32> {
 /// Valor de texto de una clave, sin espacios sobrantes; `None` si no
 /// existe, no es de texto o está vacío.
 pub fn texto_en(raiz: Raiz, ruta: &str, valor: &str) -> Option<String> {
-    let texto: String = abrir_en(raiz, ruta)?.get_value(valor).ok()?;
-    let texto = texto.trim();
-    (!texto.is_empty()).then(|| texto.to_owned())
+    abrir_clave(raiz, ruta)?.texto(valor)
 }
 
 /// Nombres de las subclaves; vacío si la clave no existe o no es legible.
 pub fn subclaves(raiz: Raiz, ruta: &str) -> Vec<String> {
-    abrir_en(raiz, ruta)
-        .map(|clave| clave.enum_keys().filter_map(Result::ok).collect())
+    abrir_clave(raiz, ruta)
+        .map(|clave| clave.subclaves())
         .unwrap_or_default()
 }
 
@@ -76,6 +108,18 @@ mod tests {
         let compilacion =
             texto_en(Raiz::Maquina, VERSION_ACTUAL, "CurrentBuild").expect("compilación");
         assert!(compilacion.chars().all(|c| c.is_ascii_digit()));
+    }
+
+    #[test]
+    fn una_clave_abierta_da_sus_valores_y_subclaves() {
+        let clave = abrir_clave(Raiz::Maquina, r"SOFTWARE\Microsoft\Windows NT").expect("clave");
+        assert!(clave.subclaves().iter().any(|c| c == "CurrentVersion"));
+        let version = clave.subclave("CurrentVersion").expect("subclave");
+        assert!(version.texto("CurrentBuild").is_some());
+        assert!(version.dword("CurrentMajorVersionNumber").is_some());
+        assert!(version.texto("ValorQueNoExiste").is_none());
+        assert!(clave.subclave("NoExiste").is_none());
+        assert!(abrir_clave(Raiz::Usuario, r"Software\Jomar\NoExiste").is_none());
     }
 
     #[test]

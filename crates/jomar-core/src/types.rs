@@ -606,6 +606,125 @@ impl DispositivoConError {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Software
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Windows {
+    /// «Microsoft Windows 11 Pro».
+    pub nombre: String,
+    /// Identificador de la edición («Professional», «Enterprise»…).
+    pub edicion: String,
+    /// Versión comercial («24H2»).
+    pub version: String,
+    /// Compilación con su revisión («26100.2314»).
+    pub compilacion: String,
+    pub arquitectura: String,
+    /// `AAAA-MM-DD`.
+    pub instalado_el: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EstadoLicencia {
+    Activado,
+    SinLicencia,
+    /// Funciona, pero con un plazo para activarse.
+    PeriodoDeGracia,
+    /// Sin activar y avisando al usuario.
+    Notificacion,
+    Desconocido,
+}
+
+impl EstadoLicencia {
+    /// Interpreta `SoftwareLicensingProduct.LicenseStatus`.
+    pub fn de_codigo(codigo: Option<i64>) -> Self {
+        match codigo {
+            Some(0) => Self::SinLicencia,
+            Some(1) => Self::Activado,
+            Some(2 | 3 | 4 | 6) => Self::PeriodoDeGracia,
+            Some(5) => Self::Notificacion,
+            _ => Self::Desconocido,
+        }
+    }
+
+    pub fn texto(self) -> &'static str {
+        match self {
+            Self::Activado => "activado",
+            Self::SinLicencia => "sin licencia",
+            Self::PeriodoDeGracia => "en periodo de gracia",
+            Self::Notificacion => "sin activar (modo de notificación)",
+            Self::Desconocido => "estado desconocido",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Activacion {
+    pub estado: EstadoLicencia,
+    /// Nombre de la licencia («Windows(R), Professional edition»).
+    pub producto: String,
+    /// «OEM», «comercial», «por volumen (KMS)»…
+    pub canal: String,
+    /// Últimos cinco caracteres de la clave de producto.
+    pub clave_parcial: String,
+}
+
+/// Microsoft 365 u Office instalado con «Hacer clic y ejecutar».
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Office {
+    pub productos: Vec<String>,
+    pub version: String,
+    /// Canal de actualizaciones («Canal actual»…).
+    pub canal: String,
+    /// «x64» o «x86».
+    pub arquitectura: String,
+    pub idioma: String,
+    pub actualizaciones: Option<bool>,
+}
+
+/// Lista de Windows de la que sale un programa instalado.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OrigenPrograma {
+    /// Para todos los usuarios, de 64 bits.
+    Equipo64,
+    /// Para todos los usuarios, de 32 bits.
+    Equipo32,
+    /// Solo para el usuario actual.
+    Usuario,
+}
+
+impl OrigenPrograma {
+    pub fn texto(self) -> &'static str {
+        match self {
+            Self::Equipo64 => "64 bits",
+            Self::Equipo32 => "32 bits",
+            Self::Usuario => "usuario",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Programa {
+    pub nombre: String,
+    pub version: String,
+    pub editor: String,
+    /// `AAAA-MM-DD`, o vacío si el instalador no la anotó.
+    pub instalado_el: String,
+    pub origen: OrigenPrograma,
+}
+
+impl Programa {
+    /// `true` si el nombre o el editor contienen el texto buscado, sin
+    /// distinguir mayúsculas. Un texto vacío coincide con todo.
+    pub fn coincide(&self, busqueda: &str) -> bool {
+        let busqueda = busqueda.trim().to_lowercase();
+        busqueda.is_empty()
+            || self.nombre.to_lowercase().contains(&busqueda)
+            || self.editor.to_lowercase().contains(&busqueda)
+    }
+}
+
 /// Tipo de token del proceso, según `TokenElevationType`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TipoElevacion {
@@ -759,6 +878,47 @@ mod tests {
         assert!(!dispositivo(29).es_averia());
         assert!(dispositivo(28).es_averia());
         assert!(dispositivo(43).es_averia());
+    }
+
+    #[test]
+    fn estado_de_la_licencia_desde_el_codigo_de_windows() {
+        assert_eq!(EstadoLicencia::de_codigo(Some(1)), EstadoLicencia::Activado);
+        assert_eq!(
+            EstadoLicencia::de_codigo(Some(0)),
+            EstadoLicencia::SinLicencia
+        );
+        for gracia in [2, 3, 4, 6] {
+            assert_eq!(
+                EstadoLicencia::de_codigo(Some(gracia)),
+                EstadoLicencia::PeriodoDeGracia
+            );
+        }
+        assert_eq!(
+            EstadoLicencia::de_codigo(Some(5)),
+            EstadoLicencia::Notificacion
+        );
+        assert_eq!(EstadoLicencia::de_codigo(None), EstadoLicencia::Desconocido);
+        assert_eq!(
+            EstadoLicencia::de_codigo(Some(99)),
+            EstadoLicencia::Desconocido
+        );
+    }
+
+    #[test]
+    fn busqueda_de_programas_por_nombre_o_editor() {
+        let programa = Programa {
+            nombre: "Compañía Ñandú Contabilidad".into(),
+            version: "1.0".into(),
+            editor: "Jomar Software".into(),
+            instalado_el: String::new(),
+            origen: OrigenPrograma::Equipo64,
+        };
+        assert!(programa.coincide(""));
+        assert!(programa.coincide("  "));
+        assert!(programa.coincide("ñandú"));
+        assert!(programa.coincide("CONTA"));
+        assert!(programa.coincide(" jomar "));
+        assert!(!programa.coincide("office"));
     }
 
     #[test]

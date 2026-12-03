@@ -4,10 +4,11 @@
 
 use crate::error::ErrorSonda;
 use crate::types::{
-    Actualizacion, Antivirus, Bateria, ConfigRed, Defender, DiscoFisico, DispositivoConError,
-    Elevacion, FiabilidadDisco, Hardware, Impresora, MemoriaFisica, MiembroGrupo, Perfil,
-    PerfilFirewall, Proxy, PuertoEscucha, SeguridadSistema, Sesion, Tpm, UnidadRed, Union,
-    UsuarioActual, UsuarioLocal, Video, VolumenBitlocker, Wifi,
+    Activacion, Actualizacion, Antivirus, Bateria, ConfigRed, Defender, DiscoFisico,
+    DispositivoConError, Elevacion, FiabilidadDisco, Hardware, Impresora, MemoriaFisica,
+    MiembroGrupo, Office, Perfil, PerfilFirewall, Programa, Proxy, PuertoEscucha, SeguridadSistema,
+    Sesion, Tpm, UnidadRed, Union, UsuarioActual, UsuarioLocal, Video, VolumenBitlocker, Wifi,
+    Windows,
 };
 
 fn no_disponible<T>() -> Result<T, ErrorSonda> {
@@ -136,6 +137,22 @@ pub fn impresoras() -> Result<Vec<Impresora>, ErrorSonda> {
 }
 
 pub fn dispositivos_con_error() -> Result<Vec<DispositivoConError>, ErrorSonda> {
+    no_disponible()
+}
+
+pub fn windows() -> Result<Windows, ErrorSonda> {
+    no_disponible()
+}
+
+pub fn activacion() -> Result<Activacion, ErrorSonda> {
+    no_disponible()
+}
+
+pub fn office() -> Result<Option<Office>, ErrorSonda> {
+    no_disponible()
+}
+
+pub fn programas() -> Result<Vec<Programa>, ErrorSonda> {
     no_disponible()
 }
 
