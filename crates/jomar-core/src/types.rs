@@ -725,6 +725,64 @@ impl Programa {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Servicios e inicio
+// ---------------------------------------------------------------------------
+
+/// `ERROR_SERVICE_NEVER_STARTED`: Windows aún no ha intentado arrancarlo.
+const SERVICIO_NUNCA_ARRANCADO: u32 = 1077;
+
+/// Servicio de inicio automático que no está en marcha.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServicioDetenido {
+    /// Nombre interno («wuauserv»).
+    pub nombre: String,
+    /// Nombre para mostrar («Windows Update»).
+    pub descripcion: String,
+    /// «detenido», «arrancando»…
+    pub estado: String,
+    /// Código con el que terminó la última vez (0 = sin error).
+    pub codigo_salida: u32,
+    pub cuenta: String,
+    /// Inicio automático retardado.
+    pub retardado: bool,
+    /// Windows lo arranca y lo para según haga falta.
+    pub por_desencadenador: bool,
+}
+
+impl ServicioDetenido {
+    /// `true` si terminó con un error: es el caso que merece atención.
+    /// Muchos servicios automáticos están detenidos sin que pase nada
+    /// (arrancan bajo demanda o terminan al acabar su trabajo).
+    pub fn ha_fallado(&self) -> bool {
+        self.codigo_salida != 0 && self.codigo_salida != SERVICIO_NUNCA_ARRANCADO
+    }
+}
+
+/// Programa que arranca al iniciar sesión.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgramaInicio {
+    pub nombre: String,
+    pub comando: String,
+    /// «registro del equipo», «registro del usuario», «carpeta Inicio»…
+    pub origen: String,
+    pub usuario: String,
+    /// El usuario lo ha desactivado en el Administrador de tareas.
+    pub desactivado: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TareaProgramada {
+    pub nombre: String,
+    /// Carpeta del Programador de tareas («\», «\Fabricante\»).
+    pub ruta: String,
+    /// «lista», «desactivada», «en ejecución»…
+    pub estado: String,
+    pub autor: String,
+    /// Programa que ejecuta, con sus argumentos; vacío si no se conoce.
+    pub accion: String,
+}
+
 /// Tipo de token del proceso, según `TokenElevationType`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TipoElevacion {
@@ -919,6 +977,24 @@ mod tests {
         assert!(programa.coincide("CONTA"));
         assert!(programa.coincide(" jomar "));
         assert!(!programa.coincide("office"));
+    }
+
+    #[test]
+    fn un_servicio_detenido_solo_ha_fallado_si_termino_con_error() {
+        let servicio = |codigo_salida| ServicioDetenido {
+            nombre: "svc".into(),
+            descripcion: "Servicio".into(),
+            estado: "detenido".into(),
+            codigo_salida,
+            cuenta: "LocalSystem".into(),
+            retardado: false,
+            por_desencadenador: false,
+        };
+        assert!(!servicio(0).ha_fallado());
+        // «Nunca arrancado» no es un fallo: aún no le ha tocado.
+        assert!(!servicio(1077).ha_fallado());
+        assert!(servicio(1).ha_fallado());
+        assert!(servicio(1067).ha_fallado());
     }
 
     #[test]

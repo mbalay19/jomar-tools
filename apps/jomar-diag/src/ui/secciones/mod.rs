@@ -9,5 +9,6 @@ pub mod procesos;
 pub mod red;
 pub mod resumen;
 pub mod seguridad;
+pub mod servicios;
 pub mod software;
 pub mod usuarios;

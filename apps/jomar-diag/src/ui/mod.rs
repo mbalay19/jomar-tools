@@ -181,6 +181,7 @@ fn dibujar_contenido(frame: &mut Frame, area: Rect, app: &mut App) {
         Seccion::Seguridad => secciones::seguridad::dibujar(frame, interior, app),
         Seccion::Hardware => secciones::hardware::dibujar(frame, interior, app),
         Seccion::Software => secciones::software::dibujar(frame, interior, app),
+        Seccion::Servicios => secciones::servicios::dibujar(frame, interior, app),
         _ => piezas::no_disponible(frame, interior),
     }
 }
@@ -833,6 +834,58 @@ mod tests {
         let texto = pintar(&mut app, 140, 90);
         assert!(texto.contains("No está instalado."), "{texto}");
         assert!(texto.contains("requiere administrador"), "{texto}");
+        assert!(!texto.contains("error:"), "{texto}");
+    }
+
+    #[test]
+    fn servicios_muestra_fallos_inicio_y_tareas() {
+        let texto = seccion_de_ejemplo(Seccion::Servicios);
+        for esperado in [
+            "! 1 servicio(s) terminaron con error; 1 detenidos por diseño.",
+            "× Cola de impresión (Spooler)  detenido · terminó con el código 1067",
+            "Servicio de Google Update (gupdate)  detenido · arranca bajo demanda",
+            "OneDrive  registro del usuario",
+            "OneDrive.exe\" /background",
+            "Spotify  carpeta Inicio del usuario  desactivado",
+            "\\Lenovo\\Vantage\\ActualizarControladores  lista  autor: Lenovo",
+            "LenovoVantage.exe /update",
+            "\\CopiaNocturna  desactivada",
+        ] {
+            assert!(texto.contains(esperado), "falta «{esperado}» en:\n{texto}");
+        }
+    }
+
+    #[test]
+    fn servicios_sin_nada_que_señalar() {
+        use crate::sondas::Datos;
+
+        let sondas = crate::app::pruebas::sondas_de_ejemplo()
+            .into_iter()
+            .map(|sonda| -> crate::sondas::Sonda {
+                let respuesta = match sonda.id() {
+                    id::SERVICIOS => Ok(Datos::Servicios(Vec::new())),
+                    id::INICIO => Ok(Datos::Inicio(Vec::new())),
+                    id::TAREAS => Err(ErrorSonda::RequiereAdmin),
+                    _ => return sonda,
+                };
+                Arc::new(SondaFija {
+                    id: sonda.id(),
+                    respuesta,
+                })
+            })
+            .collect();
+        let (mut app, _rx) = app_con_sondas(sondas);
+        app.lanzar_sondas();
+        assert!(app.esperar_sondas(Duration::from_secs(10)));
+        app.seccion = Seccion::Servicios;
+        let texto = pintar(&mut app, 140, 90);
+        for esperado in [
+            "√ Todos los servicios automáticos están en marcha.",
+            "Ningún programa arranca con la sesión.",
+            "requiere administrador",
+        ] {
+            assert!(texto.contains(esperado), "falta «{esperado}» en:\n{texto}");
+        }
         assert!(!texto.contains("error:"), "{texto}");
     }
 

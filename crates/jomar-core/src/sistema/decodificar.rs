@@ -1,7 +1,7 @@
 //! Interpretación de valores que Windows devuelve codificados. Es lógica
 //! pura, compartida por todos los sistemas y cubierta por tests.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use crate::types::PuertoEscucha;
@@ -471,6 +471,101 @@ pub fn fecha_instalacion(texto: &str) -> Option<String> {
         .then(|| format!("{anio}-{mes}-{dia}"))
 }
 
+/// Estado de un servicio (`Win32_Service.State`, siempre en inglés).
+pub fn estado_servicio(estado: &str) -> &'static str {
+    match estado.to_ascii_lowercase().as_str() {
+        "stopped" => "detenido",
+        "running" => "en marcha",
+        "start pending" => "arrancando",
+        "stop pending" => "deteniéndose",
+        "paused" => "en pausa",
+        "pause pending" => "pausándose",
+        "continue pending" => "reanudándose",
+        _ => "estado desconocido",
+    }
+}
+
+/// Interpreta un valor de `StartupApproved`: Windows marca con un primer
+/// byte impar (03, 07…) los programas de inicio que el usuario ha
+/// desactivado y con uno par (02, 06) los activados.
+pub fn inicio_desactivado(valor: &[u8]) -> bool {
+    valor.first().is_some_and(|byte| byte % 2 == 1)
+}
+
+/// `true` si un programa de inicio figura entre los desactivados. En las
+/// claves `Run` el valor se llama como el programa; en las carpetas de
+/// Inicio, como el acceso directo (`Nombre.lnk`).
+pub fn coincide_inicio(nombre: &str, comando: &str, desactivados: &HashSet<String>) -> bool {
+    let nombre = nombre.to_lowercase();
+    let fichero = comando
+        .trim_matches('"')
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
+    desactivados.contains(&nombre)
+        || desactivados.contains(&format!("{nombre}.lnk"))
+        || (!fichero.is_empty() && desactivados.contains(&fichero))
+}
+
+/// `true` si la entrada de inicio pertenece a una cuenta de sistema
+/// (SYSTEM, servicio local, servicio de red o el perfil por defecto): no
+/// arranca con la sesión de ningún usuario.
+pub fn inicio_de_cuenta_de_sistema(ubicacion: &str) -> bool {
+    let ubicacion = ubicacion.to_ascii_uppercase();
+    [
+        "HKU\\.DEFAULT\\",
+        "HKU\\S-1-5-18\\",
+        "HKU\\S-1-5-19\\",
+        "HKU\\S-1-5-20\\",
+    ]
+    .iter()
+    .any(|prefijo| ubicacion.starts_with(prefijo))
+}
+
+/// De dónde sale un programa de inicio (`Win32_StartupCommand.Location`).
+pub fn origen_inicio(ubicacion: &str) -> &'static str {
+    let mayusculas = ubicacion.to_ascii_uppercase();
+    if mayusculas.starts_with("HKLM\\") {
+        "registro del equipo"
+    } else if mayusculas.starts_with("HKU\\") || mayusculas.starts_with("HKCU\\") {
+        "registro del usuario"
+    } else if mayusculas == "COMMON STARTUP" {
+        "carpeta Inicio de todos los usuarios"
+    } else if mayusculas == "STARTUP" {
+        "carpeta Inicio del usuario"
+    } else {
+        "origen desconocido"
+    }
+}
+
+/// `true` si la tarea programada es de las que trae Windows.
+pub fn tarea_de_windows(ruta: &str) -> bool {
+    ruta.to_ascii_lowercase().starts_with("\\microsoft\\")
+}
+
+/// Estado de una tarea programada (`MSFT_ScheduledTask.State`).
+pub fn estado_tarea(valor: Option<i64>) -> &'static str {
+    match valor {
+        Some(1) => "desactivada",
+        Some(2) => "en cola",
+        Some(3) => "lista",
+        Some(4) => "en ejecución",
+        _ => "estado desconocido",
+    }
+}
+
+/// Autor de una tarea. Windows guarda a veces una referencia a un recurso
+/// (`$(@%SystemRoot%\…dll,-600)`) en lugar del nombre: eso no dice nada.
+pub fn autor_tarea(autor: &str) -> String {
+    let autor = autor.trim();
+    if autor.starts_with("$(") {
+        String::new()
+    } else {
+        autor.to_owned()
+    }
+}
+
 /// Estado de un adaptador Wi-Fi (`WLAN_INTERFACE_STATE`).
 pub fn estado_wifi(valor: i32) -> &'static str {
     match valor {
@@ -799,6 +894,77 @@ mod tests {
         assert_eq!(fecha_instalacion("20261340"), None);
         assert_eq!(fecha_instalacion(""), None);
         assert_eq!(fecha_instalacion("ññññ"), None);
+    }
+
+    #[test]
+    fn programas_de_inicio_desactivados_y_su_origen() {
+        // Valores reales de StartupApproved: 02/06 activado, 03/07 desactivado.
+        assert!(!inicio_desactivado(&[
+            0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ]));
+        assert!(!inicio_desactivado(&[0x06, 0, 0, 0]));
+        assert!(inicio_desactivado(&[0x03, 0, 0, 0, 0x5A, 0x11, 0x22, 0x33]));
+        assert!(inicio_desactivado(&[0x07]));
+        assert!(!inicio_desactivado(&[]));
+
+        let desactivados: HashSet<String> = ["teams", "enviar a onenote.lnk", "spotify.lnk"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        assert!(coincide_inicio("Teams", "C:\\x\\Teams.exe", &desactivados));
+        // Carpeta Inicio: por el nombre del acceso directo o por el comando.
+        assert!(coincide_inicio("Enviar a OneNote", "", &desactivados));
+        assert!(coincide_inicio(
+            "Otro nombre",
+            "C:\\Users\\u\\Inicio\\Spotify.lnk",
+            &desactivados
+        ));
+        assert!(!coincide_inicio(
+            "OneDrive",
+            "C:\\x\\OneDrive.exe /background",
+            &desactivados
+        ));
+        assert!(!coincide_inicio("", "", &desactivados));
+
+        assert!(inicio_de_cuenta_de_sistema(
+            "HKU\\S-1-5-19\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run"
+        ));
+        assert!(inicio_de_cuenta_de_sistema(
+            "HKU\\.DEFAULT\\Software\\x\\Run"
+        ));
+        assert!(!inicio_de_cuenta_de_sistema(
+            "HKU\\S-1-5-21-1-2-3-1001\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run"
+        ));
+        assert_eq!(
+            origen_inicio("HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run"),
+            "registro del equipo"
+        );
+        assert_eq!(
+            origen_inicio("HKU\\S-1-5-21-1-2-3-1001\\SOFTWARE\\x\\Run"),
+            "registro del usuario"
+        );
+        assert_eq!(origen_inicio("Startup"), "carpeta Inicio del usuario");
+        assert_eq!(
+            origen_inicio("Common Startup"),
+            "carpeta Inicio de todos los usuarios"
+        );
+    }
+
+    #[test]
+    fn textos_de_servicios_y_tareas() {
+        assert_eq!(estado_servicio("Stopped"), "detenido");
+        assert_eq!(estado_servicio("Start Pending"), "arrancando");
+        assert_eq!(estado_servicio("?"), "estado desconocido");
+        assert!(tarea_de_windows("\\Microsoft\\Windows\\Defrag\\"));
+        assert!(tarea_de_windows("\\MICROSOFT\\Office\\"));
+        assert!(!tarea_de_windows("\\"));
+        assert!(!tarea_de_windows("\\MicrosoftEdge\\"));
+        assert!(!tarea_de_windows("\\Lenovo\\Vantage\\"));
+        assert_eq!(estado_tarea(Some(3)), "lista");
+        assert_eq!(estado_tarea(Some(1)), "desactivada");
+        assert_eq!(estado_tarea(None), "estado desconocido");
+        assert_eq!(autor_tarea(" Lenovo "), "Lenovo");
+        assert_eq!(autor_tarea("$(@%SystemRoot%\\system32\\x.dll,-600)"), "");
     }
 
     #[test]

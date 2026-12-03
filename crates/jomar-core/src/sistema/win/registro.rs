@@ -51,6 +51,20 @@ impl Clave {
         self.0.get_value(valor).ok()
     }
 
+    /// Bytes de un valor, sea cual sea su tipo.
+    pub fn bruto(&self, valor: &str) -> Option<Vec<u8>> {
+        Some(self.0.get_raw_value(valor).ok()?.bytes.into_owned())
+    }
+
+    /// Nombres de los valores de la clave.
+    pub fn valores(&self) -> Vec<String> {
+        self.0
+            .enum_values()
+            .filter_map(Result::ok)
+            .map(|(nombre, _)| nombre)
+            .collect()
+    }
+
     /// Nombres de las subclaves.
     pub fn subclaves(&self) -> Vec<String> {
         self.0.enum_keys().filter_map(Result::ok).collect()
@@ -118,6 +132,9 @@ mod tests {
         assert!(version.texto("CurrentBuild").is_some());
         assert!(version.dword("CurrentMajorVersionNumber").is_some());
         assert!(version.texto("ValorQueNoExiste").is_none());
+        assert!(version.valores().iter().any(|v| v == "CurrentBuild"));
+        assert!(version.bruto("CurrentBuild").is_some_and(|b| !b.is_empty()));
+        assert!(version.bruto("ValorQueNoExiste").is_none());
         assert!(clave.subclave("NoExiste").is_none());
         assert!(abrir_clave(Raiz::Usuario, r"Software\Jomar\NoExiste").is_none());
     }

@@ -8,6 +8,7 @@ mod hardware;
 mod red;
 mod registro;
 mod seguridad;
+mod servicios;
 mod software;
 mod union;
 mod usuarios;
@@ -34,6 +35,7 @@ pub use red::{config_red, proxy, puertos_escucha, unidades_red, wifi};
 pub use seguridad::{
     actualizaciones, antivirus, bitlocker, defender, firewall, seguridad_sistema, tpm,
 };
+pub use servicios::{programas_inicio, servicios_detenidos, tareas_programadas};
 pub use software::{activacion, office, programas, windows};
 pub use union::union;
 pub use usuarios::{administradores, perfiles, sesiones, usuario_actual, usuarios_locales};
@@ -365,6 +367,26 @@ mod tests {
             programas
                 .windows(2)
                 .all(|par| par[0].nombre.to_lowercase() <= par[1].nombre.to_lowercase())
+        );
+    }
+
+    #[test]
+    fn servicios_inicio_y_tareas_sin_fallos_inesperados() {
+        let servicios = servicios_detenidos().expect("servicios");
+        assert!(servicios.iter().all(|s| !s.nombre.is_empty()));
+        let inicio = programas_inicio().expect("programas de inicio");
+        assert!(
+            inicio
+                .iter()
+                .all(|p| !p.nombre.is_empty() || !p.comando.is_empty())
+        );
+        let tareas = tareas_programadas().expect("tareas programadas");
+        assert!(tareas.iter().all(|t| !t.nombre.is_empty()));
+        // Ninguna de las de Windows se cuela en la lista.
+        assert!(
+            tareas
+                .iter()
+                .all(|t| !t.ruta.to_lowercase().starts_with("\\microsoft\\"))
         );
     }
 

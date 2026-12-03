@@ -663,8 +663,9 @@ pub(crate) mod pruebas {
         Defender, DiscoFisico, DispositivoConError, Equipo, EstadoAd, EstadoLicencia,
         FiabilidadDisco, Grafica, Hardware, Impresora, MemoriaFisica, MiembroGrupo, ModuloRam,
         Monitor, Office, OrigenPrograma, Perfil, PerfilFirewall, PlacaBase, Procesador, Programa,
-        Proxy, PuertoEscucha, SaludDisco, SeguridadSistema, Sesion, TipoEntra, Tpm, UnidadRed,
-        Union, UnionEntra, UsuarioActual, UsuarioLocal, Video, VolumenBitlocker, Wifi, Windows,
+        ProgramaInicio, Proxy, PuertoEscucha, SaludDisco, SeguridadSistema, ServicioDetenido,
+        Sesion, TareaProgramada, TipoEntra, Tpm, UnidadRed, Union, UnionEntra, UsuarioActual,
+        UsuarioLocal, Video, VolumenBitlocker, Wifi, Windows,
     };
 
     use super::*;
@@ -1254,6 +1255,69 @@ pub(crate) mod pruebas {
                         editor: "Zoom Video Communications, Inc.".into(),
                         instalado_el: "2026-10-15".into(),
                         origen: OrigenPrograma::Usuario,
+                    },
+                ]),
+            ),
+            fija(
+                id::SERVICIOS,
+                Datos::Servicios(vec![
+                    ServicioDetenido {
+                        nombre: "Spooler".into(),
+                        descripcion: "Cola de impresión".into(),
+                        estado: "detenido".into(),
+                        codigo_salida: 1067,
+                        cuenta: "LocalSystem".into(),
+                        retardado: false,
+                        por_desencadenador: false,
+                    },
+                    ServicioDetenido {
+                        nombre: "gupdate".into(),
+                        descripcion: "Servicio de Google Update".into(),
+                        estado: "detenido".into(),
+                        codigo_salida: 0,
+                        cuenta: "LocalSystem".into(),
+                        retardado: true,
+                        por_desencadenador: true,
+                    },
+                ]),
+            ),
+            fija(
+                id::INICIO,
+                Datos::Inicio(vec![
+                    ProgramaInicio {
+                        nombre: "OneDrive".into(),
+                        comando:
+                            "\"C:\\Program Files\\Microsoft OneDrive\\OneDrive.exe\" /background"
+                                .into(),
+                        origen: "registro del usuario".into(),
+                        usuario: "EQUIPO\\maria".into(),
+                        desactivado: false,
+                    },
+                    ProgramaInicio {
+                        nombre: "Spotify".into(),
+                        comando: "Spotify.lnk".into(),
+                        origen: "carpeta Inicio del usuario".into(),
+                        usuario: "EQUIPO\\maria".into(),
+                        desactivado: true,
+                    },
+                ]),
+            ),
+            fija(
+                id::TAREAS,
+                Datos::Tareas(vec![
+                    TareaProgramada {
+                        nombre: "ActualizarControladores".into(),
+                        ruta: "\\Lenovo\\Vantage\\".into(),
+                        estado: "lista".into(),
+                        autor: "Lenovo".into(),
+                        accion: "C:\\Program Files\\Lenovo\\LenovoVantage.exe /update".into(),
+                    },
+                    TareaProgramada {
+                        nombre: "CopiaNocturna".into(),
+                        ruta: "\\".into(),
+                        estado: "desactivada".into(),
+                        autor: String::new(),
+                        accion: String::new(),
                     },
                 ]),
             ),

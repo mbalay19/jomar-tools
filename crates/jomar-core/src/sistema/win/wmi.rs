@@ -25,6 +25,7 @@ pub const BITLOCKER: &str = r"ROOT\CIMV2\Security\MicrosoftVolumeEncryption";
 pub const TPM: &str = r"ROOT\CIMV2\Security\MicrosoftTpm";
 pub const ALMACENAMIENTO: &str = r"ROOT\Microsoft\Windows\Storage";
 pub const WMI: &str = r"ROOT\WMI";
+pub const TAREAS: &str = r"ROOT\Microsoft\Windows\TaskScheduler";
 
 pub type Fila = HashMap<String, Variant>;
 
@@ -54,7 +55,13 @@ pub fn consultar_cifrado(espacio: &str, wql: &str) -> Result<Vec<Fila>, ErrorSon
     ejecutar(espacio, wql, true)
 }
 
-fn ejecutar(espacio: &str, wql: &str, cifrado: bool) -> Result<Vec<Fila>, ErrorSonda> {
+/// Ejecuta `operacion` con la conexión de este hilo al espacio de nombres,
+/// abriéndola si hace falta.
+fn con_conexion<T>(
+    espacio: &str,
+    cifrado: bool,
+    operacion: impl FnOnce(&WMIConnection) -> Result<T, WMIError>,
+) -> Result<T, ErrorSonda> {
     CONEXIONES.with(|conexiones| {
         let mut conexiones = conexiones.borrow_mut();
         let clave = (espacio.to_owned(), cifrado);
@@ -70,13 +77,39 @@ fn ejecutar(espacio: &str, wql: &str, cifrado: bool) -> Result<Vec<Fila>, ErrorS
         let Some(conexion) = conexiones.get(&clave) else {
             return Err(ErrorSonda::Fallo("WMI: conexión no disponible".into()));
         };
-        let resultado = conexion.raw_query::<Fila>(wql);
+        let resultado = operacion(conexion);
         if resultado.is_err() {
             // La conexión puede haberse quedado inservible (servicio WMI
             // reiniciado): se descarta para abrir otra la próxima vez.
             conexiones.remove(&clave);
         }
         resultado.map_err(|e| traducir(&e))
+    })
+}
+
+fn ejecutar(espacio: &str, wql: &str, cifrado: bool) -> Result<Vec<Fila>, ErrorSonda> {
+    con_conexion(espacio, cifrado, |conexion| conexion.raw_query::<Fila>(wql))
+}
+
+/// Como [`consultar`], pero conserva las propiedades que son objetos
+/// incrustados (o matrices de ellos), que la lectura normal no admite. Se
+/// leen después con [`textos_de_objetos`]. Es más lenta: pide las
+/// propiedades una a una.
+pub fn consultar_con_objetos(espacio: &str, wql: &str) -> Result<Vec<Fila>, ErrorSonda> {
+    con_conexion(espacio, false, |conexion| {
+        let mut filas = Vec::new();
+        for objeto in conexion.exec_query(wql)? {
+            let objeto = objeto?;
+            let mut fila = Fila::new();
+            for propiedad in objeto.list_properties()? {
+                // Una propiedad ilegible no invalida la fila.
+                if let Ok(valor) = objeto.get_property(&propiedad) {
+                    fila.insert(propiedad, valor);
+                }
+            }
+            filas.push(fila);
+        }
+        Ok(filas)
     })
 }
 
@@ -157,6 +190,30 @@ pub fn textos(fila: &Fila, propiedad: &str) -> Vec<String> {
             _ => None,
         })
         .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// De una propiedad que es una matriz de objetos incrustados, el texto de
+/// la propiedad `campo` de cada objeto (los que no la tengan se omiten).
+pub fn textos_de_objetos(fila: &Fila, propiedad: &str, campo: &str) -> Vec<String> {
+    elementos(fila, propiedad)
+        .iter()
+        .filter_map(|elemento| {
+            let valor = match elemento {
+                Variant::Object(objeto) => objeto.get_property(campo).ok()?,
+                Variant::Unknown(desconocido) => desconocido
+                    .to_wbem_class_obj()
+                    .ok()?
+                    .get_property(campo)
+                    .ok()?,
+                _ => return None,
+            };
+            match valor {
+                Variant::String(texto) => Some(texto.trim().to_owned()),
+                _ => None,
+            }
+        })
+        .filter(|texto| !texto.is_empty())
         .collect()
 }
 
@@ -243,6 +300,20 @@ mod tests {
         assert!(texto(&filas[0], "Caption").is_some());
         // La segunda consulta reutiliza la conexión del hilo.
         assert!(consultar(CIMV2, "SELECT Name FROM Win32_ComputerSystem").is_ok());
+    }
+
+    #[test]
+    fn la_consulta_con_objetos_da_las_mismas_propiedades_simples() {
+        let filas = consultar_con_objetos(
+            CIMV2,
+            "SELECT Caption, BuildNumber FROM Win32_OperatingSystem",
+        )
+        .expect("WMI debe responder");
+        assert_eq!(filas.len(), 1);
+        assert!(texto(&filas[0], "Caption").is_some());
+        assert!(texto(&filas[0], "BuildNumber").is_some());
+        // Sin objetos incrustados no hay nada que extraer.
+        assert!(textos_de_objetos(&filas[0], "Caption", "Execute").is_empty());
     }
 
     #[test]

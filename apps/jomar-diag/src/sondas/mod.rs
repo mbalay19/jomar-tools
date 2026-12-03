@@ -11,8 +11,9 @@ use jomar_core::sistema;
 use jomar_core::types::{
     Activacion, Actualizacion, Antivirus, Bateria, Conexion, ConfigRed, Defender, DiscoFisico,
     DispositivoConError, FiabilidadDisco, Hardware, Impresora, MemoriaFisica, MiembroGrupo, Office,
-    Perfil, PerfilFirewall, Programa, Proxy, PuertoEscucha, SeguridadSistema, Sesion, Tpm,
-    UnidadRed, Union, UsuarioActual, UsuarioLocal, Video, VolumenBitlocker, Wifi, Windows,
+    Perfil, PerfilFirewall, Programa, ProgramaInicio, Proxy, PuertoEscucha, SeguridadSistema,
+    ServicioDetenido, Sesion, TareaProgramada, Tpm, UnidadRed, Union, UsuarioActual, UsuarioLocal,
+    Video, VolumenBitlocker, Wifi, Windows,
 };
 
 use crate::app::Seccion;
@@ -51,6 +52,9 @@ pub mod id {
     pub const ACTIVACION: &str = "activacion";
     pub const OFFICE: &str = "office";
     pub const PROGRAMAS: &str = "programas";
+    pub const SERVICIOS: &str = "servicios";
+    pub const INICIO: &str = "inicio";
+    pub const TAREAS: &str = "tareas";
 }
 
 /// Datos que puede devolver una sonda.
@@ -91,6 +95,9 @@ pub enum Datos {
     /// `None` si no hay un Office de «Hacer clic y ejecutar» instalado.
     Office(Option<Office>),
     Programas(Vec<Programa>),
+    Servicios(Vec<ServicioDetenido>),
+    Inicio(Vec<ProgramaInicio>),
+    Tareas(Vec<TareaProgramada>),
 }
 
 pub type Sonda = Arc<dyn Probe<Datos>>;
@@ -169,6 +176,15 @@ pub fn todas(config: &Config) -> Vec<Sonda> {
         consulta(id::WINDOWS, || sistema::windows().map(Datos::Windows)),
         consulta(id::OFFICE, || sistema::office().map(Datos::Office)),
         consulta(id::PROGRAMAS, || sistema::programas().map(Datos::Programas)),
+        consulta(id::SERVICIOS, || {
+            sistema::servicios_detenidos().map(Datos::Servicios)
+        }),
+        consulta(id::INICIO, || {
+            sistema::programas_inicio().map(Datos::Inicio)
+        }),
+        consulta(id::TAREAS, || {
+            sistema::tareas_programadas().map(Datos::Tareas)
+        }),
         consulta(id::ACTUALIZACIONES, || {
             sistema::actualizaciones().map(Datos::Actualizaciones)
         }),
@@ -229,6 +245,7 @@ pub fn de_seccion(seccion: Seccion) -> &'static [&'static str] {
             id::DISPOSITIVOS,
         ],
         Seccion::Software => &[id::WINDOWS, id::ACTIVACION, id::OFFICE, id::PROGRAMAS],
+        Seccion::Servicios => &[id::SERVICIOS, id::INICIO, id::TAREAS],
         _ => &[],
     }
 }
