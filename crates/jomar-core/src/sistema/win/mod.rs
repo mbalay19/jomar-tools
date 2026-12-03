@@ -1,6 +1,7 @@
 //! Implementación para Windows con APIs nativas (crate `windows`), WMI y
 //! registro. Todo el `unsafe` del proyecto está en este directorio.
 
+mod consola;
 mod elevacion;
 mod registro;
 mod seguridad;
@@ -21,6 +22,7 @@ use windows::Win32::Security::{
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::core::{PCWSTR, PWSTR};
 
+pub use consola::{IconoConsola, poner_icono_consola};
 pub use elevacion::{elevacion, esta_elevado, relanzar_elevado};
 pub use seguridad::{
     actualizaciones, antivirus, bitlocker, defender, firewall, seguridad_sistema, tpm,

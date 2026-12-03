@@ -22,6 +22,13 @@ pub fn elevacion() -> Result<Elevacion, ErrorSonda> {
     no_disponible()
 }
 
+/// Fuera de Windows no hay ventana de consola a la que poner icono.
+pub struct IconoConsola;
+
+pub fn poner_icono_consola() -> Option<IconoConsola> {
+    None
+}
+
 pub fn relanzar_elevado(_argumentos: &[String]) -> Result<(), ErrorSonda> {
     no_disponible()
 }

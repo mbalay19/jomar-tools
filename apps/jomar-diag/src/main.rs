@@ -101,6 +101,13 @@ fn ejecutar_tui() -> Result<()> {
     // Con `panic = "abort"` el hook se ejecuta igualmente antes de abortar.
     let mut terminal = ratatui::try_init().context("no se pudo inicializar el terminal")?;
     diagnostico::anotar("interfaz: terminal inicializado");
+    // En la consola clásica la ventana lleva el icono genérico de conhost:
+    // se le pone el de la herramienta hasta que esta termine.
+    let _icono = if sistema::en_windows_terminal() {
+        None
+    } else {
+        sistema::poner_icono_consola()
+    };
     let resultado = bucle(&mut terminal);
     ratatui::restore();
     resultado
