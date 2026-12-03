@@ -9,9 +9,9 @@ use jomar_core::error::ErrorSonda;
 use jomar_core::probe::{Contexto, Probe};
 use jomar_core::sistema;
 use jomar_core::types::{
-    Actualizacion, Antivirus, Conexion, Defender, DiscoFisico, FiabilidadDisco, MiembroGrupo,
-    Perfil, PerfilFirewall, SeguridadSistema, Sesion, Tpm, Union, UsuarioActual, UsuarioLocal,
-    VolumenBitlocker,
+    Actualizacion, Antivirus, Conexion, ConfigRed, Defender, DiscoFisico, FiabilidadDisco,
+    MiembroGrupo, Perfil, PerfilFirewall, Proxy, PuertoEscucha, SeguridadSistema, Sesion, Tpm,
+    UnidadRed, Union, UsuarioActual, UsuarioLocal, VolumenBitlocker, Wifi,
 };
 
 use crate::app::Seccion;
@@ -35,6 +35,11 @@ pub mod id {
     pub const ACTUALIZACIONES: &str = "actualizaciones";
     pub const DISCOS_FISICOS: &str = "discos_fisicos";
     pub const FIABILIDAD_DISCOS: &str = "fiabilidad_discos";
+    pub const CONFIG_RED: &str = "config_red";
+    pub const WIFI: &str = "wifi";
+    pub const UNIDADES_RED: &str = "unidades_red";
+    pub const PROXY: &str = "proxy";
+    pub const PUERTOS: &str = "puertos";
 }
 
 /// Datos que puede devolver una sonda.
@@ -59,6 +64,11 @@ pub enum Datos {
     Actualizaciones(Vec<Actualizacion>),
     DiscosFisicos(Vec<DiscoFisico>),
     FiabilidadDiscos(Vec<FiabilidadDisco>),
+    ConfigRed(Vec<ConfigRed>),
+    Wifi(Vec<Wifi>),
+    UnidadesRed(Vec<UnidadRed>),
+    Proxy(Proxy),
+    Puertos(Vec<PuertoEscucha>),
 }
 
 pub type Sonda = Arc<dyn Probe<Datos>>;
@@ -111,6 +121,17 @@ pub fn todas(config: &Config) -> Vec<Sonda> {
         }),
         consulta(id::PERFILES, || sistema::perfiles().map(Datos::Perfiles)),
         Arc::new(conectividad::Conectividad::new(&config.conectividad)),
+        consulta(id::CONFIG_RED, || {
+            sistema::config_red().map(Datos::ConfigRed)
+        }),
+        consulta(id::WIFI, || sistema::wifi().map(Datos::Wifi)),
+        consulta(id::UNIDADES_RED, || {
+            sistema::unidades_red().map(Datos::UnidadesRed)
+        }),
+        consulta(id::PROXY, || sistema::proxy().map(Datos::Proxy)),
+        consulta(id::PUERTOS, || {
+            sistema::puertos_escucha().map(Datos::Puertos)
+        }),
         consulta(id::ACTUALIZACIONES, || {
             sistema::actualizaciones().map(Datos::Actualizaciones)
         }),
@@ -132,7 +153,14 @@ pub fn de_seccion(seccion: Seccion) -> &'static [&'static str] {
             id::DISCOS_FISICOS,
         ],
         Seccion::Discos => &[id::DISCOS_FISICOS, id::FIABILIDAD_DISCOS],
-        Seccion::Red => &[id::CONECTIVIDAD],
+        Seccion::Red => &[
+            id::CONECTIVIDAD,
+            id::CONFIG_RED,
+            id::WIFI,
+            id::UNIDADES_RED,
+            id::PROXY,
+            id::PUERTOS,
+        ],
         Seccion::Dominio => &[id::UNION],
         Seccion::Usuarios => &[
             id::USUARIO_ACTUAL,

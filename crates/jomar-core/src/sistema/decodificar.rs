@@ -1,6 +1,11 @@
 //! Interpretación de valores que Windows devuelve codificados. Es lógica
 //! pura, compartida por todos los sistemas y cubierta por tests.
 
+use std::collections::{BTreeMap, HashMap};
+use std::net::{Ipv4Addr, Ipv6Addr};
+
+use crate::types::PuertoEscucha;
+
 /// Estado de un antivirus según el `productState` de
 /// `root\SecurityCenter2:AntiVirusProduct`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,6 +197,143 @@ pub fn estado_operativo_disco(valor: i64) -> &'static str {
     }
 }
 
+/// Estado de un adaptador Wi-Fi (`WLAN_INTERFACE_STATE`).
+pub fn estado_wifi(valor: i32) -> &'static str {
+    match valor {
+        0 => "no preparado",
+        1 => "conectado",
+        2 => "red ad hoc",
+        3 => "desconectando",
+        4 => "desconectado",
+        5 => "asociando",
+        6 => "buscando redes",
+        7 => "autenticando",
+        _ => "estado desconocido",
+    }
+}
+
+/// Generación de Wi-Fi a partir del tipo de capa física (`DOT11_PHY_TYPE`).
+pub fn estandar_wifi(valor: i32) -> &'static str {
+    match valor {
+        4 => "802.11a",
+        5 => "802.11b",
+        6 => "802.11g",
+        7 => "Wi-Fi 4 (802.11n)",
+        8 => "Wi-Fi 5 (802.11ac)",
+        9 => "802.11ad",
+        10 => "Wi-Fi 6 (802.11ax)",
+        11 => "Wi-Fi 7 (802.11be)",
+        _ => "estándar desconocido",
+    }
+}
+
+/// Tipo de autenticación de una red Wi-Fi (`DOT11_AUTH_ALGORITHM`).
+pub fn seguridad_wifi(valor: i32) -> &'static str {
+    match valor {
+        1 => "abierta",
+        2 => "WEP",
+        3 => "WPA-Enterprise",
+        4 => "WPA-Personal",
+        6 => "WPA2-Enterprise",
+        7 => "WPA2-Personal",
+        8 | 11 => "WPA3-Enterprise",
+        9 => "WPA3-Personal",
+        10 => "abierta cifrada (OWE)",
+        _ => "seguridad desconocida",
+    }
+}
+
+/// Dirección MAC en la notación habitual (`AA:BB:CC:DD:EE:FF`).
+pub fn mac(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+/// Palabras de 32 bits que ocupa cada fila de `MIB_TCPTABLE_OWNER_PID`:
+/// estado, dirección local, puerto local, dirección remota, puerto remoto
+/// y PID.
+const PALABRAS_FILA_IPV4: usize = 6;
+/// Ídem para `MIB_TCP6TABLE_OWNER_PID`: dirección local (4), ámbito,
+/// puerto local, dirección remota (4), ámbito, puerto remoto, estado y PID.
+const PALABRAS_FILA_IPV6: usize = 14;
+
+/// El puerto viene en orden de red en los 16 bits bajos del campo.
+fn puerto_de_red(campo: u32) -> u16 {
+    u16::from_be(campo as u16)
+}
+
+/// Filas de una tabla de `GetExtendedTcpTable`: la primera palabra es el
+/// número de filas y el resto, las filas seguidas.
+fn filas_de_tabla(tabla: &[u32], palabras: usize) -> impl Iterator<Item = &[u32]> {
+    let cuantas = tabla.first().copied().unwrap_or(0) as usize;
+    tabla
+        .get(1..)
+        .unwrap_or(&[])
+        .chunks_exact(palabras)
+        .take(cuantas)
+}
+
+/// Sockets IPv4 en escucha (dirección, puerto, PID) de una tabla
+/// `MIB_TCPTABLE_OWNER_PID` leída como palabras de 32 bits.
+pub fn escuchas_ipv4(tabla: &[u32]) -> Vec<(String, u16, u32)> {
+    filas_de_tabla(tabla, PALABRAS_FILA_IPV4)
+        .map(|fila| {
+            // La dirección está en orden de red: sus bytes, tal como están
+            // en memoria, son los cuatro octetos.
+            let direccion = Ipv4Addr::from(fila[1].to_ne_bytes());
+            (direccion.to_string(), puerto_de_red(fila[2]), fila[5])
+        })
+        .collect()
+}
+
+/// Sockets IPv6 en escucha de una tabla `MIB_TCP6TABLE_OWNER_PID`.
+pub fn escuchas_ipv6(tabla: &[u32]) -> Vec<(String, u16, u32)> {
+    filas_de_tabla(tabla, PALABRAS_FILA_IPV6)
+        .map(|fila| {
+            let mut octetos = [0u8; 16];
+            for (trozo, palabra) in octetos.as_chunks_mut::<4>().0.iter_mut().zip(&fila[..4]) {
+                *trozo = palabra.to_ne_bytes();
+            }
+            (
+                Ipv6Addr::from(octetos).to_string(),
+                puerto_de_red(fila[5]),
+                fila[13],
+            )
+        })
+        .collect()
+}
+
+/// Agrupa las conexiones en escucha por puerto y proceso: un mismo servicio
+/// suele escuchar en varias direcciones (IPv4 e IPv6) y así ocupa una fila.
+/// `nombres` relaciona cada PID con el nombre de su proceso.
+pub fn agrupar_escuchas(
+    escuchas: impl IntoIterator<Item = (String, u16, u32)>,
+    nombres: &HashMap<u32, String>,
+) -> Vec<PuertoEscucha> {
+    let mut grupos: BTreeMap<(u16, u32), Vec<String>> = BTreeMap::new();
+    for (direccion, puerto, pid) in escuchas {
+        let direcciones = grupos.entry((puerto, pid)).or_default();
+        if !direcciones.contains(&direccion) {
+            direcciones.push(direccion);
+        }
+    }
+    grupos
+        .into_iter()
+        .map(|((puerto, pid), mut direcciones)| {
+            direcciones.sort();
+            PuertoEscucha {
+                puerto,
+                direcciones,
+                pid,
+                proceso: nombres.get(&pid).cloned().unwrap_or_default(),
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,6 +408,122 @@ mod tests {
         assert_eq!(fecha_actualizacion("26/11/2026"), "26/11/2026");
         assert_eq!(fecha_actualizacion("20261126"), "20261126");
         assert_eq!(fecha_actualizacion(""), "");
+    }
+
+    #[test]
+    fn textos_de_wifi_y_mac() {
+        assert_eq!(estado_wifi(1), "conectado");
+        assert_eq!(estado_wifi(4), "desconectado");
+        assert_eq!(estado_wifi(99), "estado desconocido");
+        assert_eq!(estandar_wifi(10), "Wi-Fi 6 (802.11ax)");
+        assert_eq!(estandar_wifi(8), "Wi-Fi 5 (802.11ac)");
+        assert_eq!(estandar_wifi(0), "estándar desconocido");
+        assert_eq!(seguridad_wifi(7), "WPA2-Personal");
+        assert_eq!(seguridad_wifi(9), "WPA3-Personal");
+        assert_eq!(seguridad_wifi(1), "abierta");
+        assert_eq!(
+            mac(&[0x00, 0x1a, 0x2B, 0xff, 0x09, 0x10]),
+            "00:1A:2B:FF:09:10"
+        );
+        assert_eq!(mac(&[]), "");
+    }
+
+    /// Palabra de 32 bits con estos cuatro bytes en memoria.
+    fn palabra(bytes: [u8; 4]) -> u32 {
+        u32::from_ne_bytes(bytes)
+    }
+
+    #[test]
+    fn tabla_de_escuchas_ipv4() {
+        let tabla = [
+            2, // filas
+            // estado, dirección, puerto (orden de red), remota, remoto, PID
+            2,
+            palabra([0, 0, 0, 0]),
+            palabra([0x00, 0x87, 0, 0]),
+            0,
+            0,
+            892,
+            2,
+            palabra([192, 168, 1, 33]),
+            palabra([0x01, 0xBD, 0, 0]),
+            0,
+            0,
+            4,
+            // Basura tras la última fila declarada: no se lee.
+            9,
+            9,
+            9,
+            9,
+            9,
+            9,
+        ];
+        assert_eq!(
+            escuchas_ipv4(&tabla),
+            [
+                ("0.0.0.0".to_owned(), 135, 892),
+                ("192.168.1.33".to_owned(), 445, 4)
+            ]
+        );
+        // Tablas vacías o truncadas no hacen fallar la lectura.
+        assert!(escuchas_ipv4(&[]).is_empty());
+        assert!(escuchas_ipv4(&[0]).is_empty());
+        assert!(escuchas_ipv4(&[3, 1, 2]).is_empty());
+    }
+
+    #[test]
+    fn tabla_de_escuchas_ipv6() {
+        let mut tabla = vec![2];
+        // «::» en el puerto 445, PID 4.
+        tabla.extend([0, 0, 0, 0, 0, palabra([0x01, 0xBD, 0, 0])]);
+        tabla.extend([0, 0, 0, 0, 0, 0, 2, 4]);
+        // «::1» en el puerto 4321, PID 21812.
+        tabla.extend([
+            0,
+            0,
+            0,
+            palabra([0, 0, 0, 1]),
+            0,
+            palabra([0x10, 0xE1, 0, 0]),
+        ]);
+        tabla.extend([0, 0, 0, 0, 0, 0, 2, 21812]);
+        assert_eq!(
+            escuchas_ipv6(&tabla),
+            [("::".to_owned(), 445, 4), ("::1".to_owned(), 4321, 21812)]
+        );
+        assert!(escuchas_ipv6(&[1, 0, 0]).is_empty());
+    }
+
+    #[test]
+    fn los_puertos_en_escucha_se_agrupan_por_puerto_y_proceso() {
+        let nombres = HashMap::from([(4, "System".to_owned()), (900, "svchost.exe".to_owned())]);
+        let escuchas = vec![
+            ("::".to_owned(), 445, 4),
+            ("0.0.0.0".to_owned(), 445, 4),
+            ("0.0.0.0".to_owned(), 135, 900),
+            ("0.0.0.0".to_owned(), 445, 4),
+            ("127.0.0.1".to_owned(), 5939, 1234),
+        ];
+        let puertos = agrupar_escuchas(escuchas, &nombres);
+        let resumen: Vec<(u16, &str, Vec<&str>)> = puertos
+            .iter()
+            .map(|p| {
+                (
+                    p.puerto,
+                    p.proceso.as_str(),
+                    p.direcciones.iter().map(String::as_str).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            resumen,
+            [
+                (135, "svchost.exe", vec!["0.0.0.0"]),
+                (445, "System", vec!["0.0.0.0", "::"]),
+                // Proceso que ya no existe: se queda sin nombre.
+                (5939, "", vec!["127.0.0.1"]),
+            ]
+        );
     }
 
     #[test]

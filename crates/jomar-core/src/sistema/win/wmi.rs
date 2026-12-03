@@ -147,6 +147,18 @@ pub fn enteros(fila: &Fila, propiedad: &str) -> Vec<i64> {
         .collect()
 }
 
+/// Textos no vacíos de una propiedad matriz.
+pub fn textos(fila: &Fila, propiedad: &str) -> Vec<String> {
+    elementos(fila, propiedad)
+        .iter()
+        .filter_map(|elemento| match elemento {
+            Variant::String(s) => Some(s.trim().to_owned()),
+            _ => None,
+        })
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
 /// Booleano de una propiedad (acepta también enteros 0/1).
 pub fn booleano(fila: &Fila, propiedad: &str) -> Option<bool> {
     match fila.get(propiedad)? {
@@ -172,6 +184,14 @@ mod tests {
                 "Estados".to_owned(),
                 Variant::Array(vec![Variant::UI2(2), Variant::Null, Variant::UI2(5)]),
             ),
+            (
+                "Servidores".to_owned(),
+                Variant::Array(vec![
+                    Variant::String(" 10.0.0.1 ".into()),
+                    Variant::String(String::new()),
+                    Variant::String("10.0.0.2".into()),
+                ]),
+            ),
         ])
     }
 
@@ -190,9 +210,11 @@ mod tests {
         assert_eq!(booleano(&f, "Marca"), Some(false));
         assert_eq!(booleano(&f, "Nulo"), None);
         assert_eq!(enteros(&f, "Estados"), [2, 5]);
+        assert_eq!(textos(&f, "Servidores"), ["10.0.0.1", "10.0.0.2"]);
         // Lo que no es una matriz, o no existe, da una lista vacía.
         assert!(enteros(&f, "Corto").is_empty());
         assert!(enteros(&f, "NoExiste").is_empty());
+        assert!(textos(&f, "NoExiste").is_empty());
     }
 
     #[test]

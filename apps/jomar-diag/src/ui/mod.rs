@@ -590,6 +590,72 @@ mod tests {
     }
 
     #[test]
+    fn red_muestra_configuracion_wifi_unidades_proxy_y_puertos() {
+        let texto = seccion_de_ejemplo(Seccion::Red);
+        for esperado in [
+            "Intel(R) Ethernet I219-V",
+            "Puerta enlace  192.168.1.1",
+            "DNS            192.168.1.1, 1.1.1.1",
+            "activado (servidor 192.168.1.1)",
+            "jomar.example",
+            "Intel(R) Wi-Fi 6 AX201  conectado",
+            "JOMAR-Oficina",
+            "▄▄▄▄▄▄▄▄▄▄ 48 %",
+            "Wi-Fi 6 (802.11ax) · WPA2-Personal",
+            "↓ 867 Mbps · ↑ 433 Mbps",
+            "AA:BB:CC:DD:EE:FF",
+            "S:  \\\\servidor\\compartido  conectada · se reconecta al iniciar sesión",
+            "Z:  \\\\nas\\copias  sin conectar",
+            "conexión directa",
+            "proxy.jomar.example:8080",
+            "<local>",
+            "445  System",
+            "red: 0.0.0.0, ::",
+            "5939  (proceso desconocido)",
+            "solo este equipo: 127.0.0.1",
+        ] {
+            assert!(texto.contains(esperado), "falta «{esperado}» en:\n{texto}");
+        }
+        // Sin elevar no se avisa de las unidades de otra sesión.
+        assert!(!texto.contains("Como administrador"), "{texto}");
+    }
+
+    #[test]
+    fn red_explica_la_falta_de_wifi_y_de_unidades() {
+        use crate::sondas::Datos;
+
+        let sondas = crate::app::pruebas::sondas_de_ejemplo()
+            .into_iter()
+            .map(|sonda| -> crate::sondas::Sonda {
+                let respuesta = match sonda.id() {
+                    id::WIFI => Ok(Datos::Wifi(Vec::new())),
+                    id::UNIDADES_RED => Ok(Datos::UnidadesRed(Vec::new())),
+                    id::CONFIG_RED => Ok(Datos::ConfigRed(Vec::new())),
+                    _ => return sonda,
+                };
+                Arc::new(SondaFija {
+                    id: sonda.id(),
+                    respuesta,
+                })
+            })
+            .collect();
+        let (mut app, _rx) = app_con_sondas(sondas);
+        app.lanzar_sondas();
+        assert!(app.esperar_sondas(Duration::from_secs(10)));
+        app.seccion = Seccion::Red;
+        app.admin = true;
+        let texto = pintar(&mut app, 140, 90);
+        for esperado in [
+            "no tiene adaptador Wi-Fi",
+            "No hay unidades de red.",
+            "Como administrador no se ven las unidades",
+            "Ningún adaptador tiene dirección IP",
+        ] {
+            assert!(texto.contains(esperado), "falta «{esperado}» en:\n{texto}");
+        }
+    }
+
+    #[test]
     fn discos_muestra_la_salud_fisica_y_la_fiabilidad() {
         let texto = seccion_de_ejemplo(Seccion::Discos);
         for esperado in [

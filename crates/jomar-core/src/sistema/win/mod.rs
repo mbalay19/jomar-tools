@@ -4,6 +4,7 @@
 mod consola;
 mod discos;
 mod elevacion;
+mod red;
 mod registro;
 mod seguridad;
 mod union;
@@ -26,6 +27,7 @@ use windows::core::{PCWSTR, PWSTR};
 pub use consola::{IconoConsola, poner_icono_consola};
 pub use discos::{discos_fisicos, fiabilidad_discos};
 pub use elevacion::{elevacion, esta_elevado, relanzar_elevado};
+pub use red::{config_red, proxy, puertos_escucha, unidades_red, wifi};
 pub use seguridad::{
     actualizaciones, antivirus, bitlocker, defender, firewall, seguridad_sistema, tpm,
 };
@@ -338,6 +340,22 @@ mod tests {
         // Sin elevación deben responder «requiere administrador», no fallar.
         responde(&bitlocker());
         responde(&tpm());
+    }
+
+    #[test]
+    fn red_sin_fallos_inesperados() {
+        let adaptadores = config_red().expect("configuración IP");
+        assert!(adaptadores.iter().all(|a| !a.adaptador.is_empty()));
+        // Sin Wi-Fi la lista sale vacía; con Wi-Fi, cada adaptador con nombre.
+        let wifi = wifi().expect("Wi-Fi");
+        assert!(wifi.iter().all(|w| !w.adaptador.is_empty()));
+        let unidades = unidades_red().expect("unidades de red");
+        assert!(unidades.iter().all(|u| u.letra.len() == 2));
+        proxy().expect("proxy");
+        let puertos = puertos_escucha().expect("puertos en escucha");
+        // Todo Windows escucha al menos en el 135 (RPC).
+        assert!(puertos.iter().any(|p| p.puerto == 135), "{puertos:?}");
+        assert!(puertos.iter().all(|p| !p.direcciones.is_empty()));
     }
 
     #[test]

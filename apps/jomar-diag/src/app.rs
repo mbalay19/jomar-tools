@@ -619,9 +619,10 @@ pub(crate) mod pruebas {
     use jomar_core::error::ErrorSonda;
     use jomar_core::probe::Probe;
     use jomar_core::types::{
-        Actualizacion, Antivirus, Conexion, Defender, DiscoFisico, EstadoAd, FiabilidadDisco,
-        MiembroGrupo, Perfil, PerfilFirewall, SaludDisco, SeguridadSistema, Sesion, TipoEntra, Tpm,
-        Union, UnionEntra, UsuarioActual, UsuarioLocal, VolumenBitlocker,
+        Actualizacion, Antivirus, Conexion, ConexionWifi, ConfigRed, Defender, DiscoFisico,
+        EstadoAd, FiabilidadDisco, MiembroGrupo, Perfil, PerfilFirewall, Proxy, PuertoEscucha,
+        SaludDisco, SeguridadSistema, Sesion, TipoEntra, Tpm, UnidadRed, Union, UnionEntra,
+        UsuarioActual, UsuarioLocal, VolumenBitlocker, Wifi,
     };
 
     use super::*;
@@ -969,6 +970,83 @@ pub(crate) mod pruebas {
                     errores_lectura: Some(0),
                     errores_escritura: Some(0),
                 }]),
+            ),
+            fija(
+                id::CONFIG_RED,
+                Datos::ConfigRed(vec![ConfigRed {
+                    adaptador: "Intel(R) Ethernet I219-V".into(),
+                    mac: "00:1A:2B:3C:4D:5E".into(),
+                    dhcp: Some(true),
+                    servidor_dhcp: "192.168.1.1".into(),
+                    ips: vec!["192.168.1.20".into()],
+                    puertas_enlace: vec!["192.168.1.1".into()],
+                    dns: vec!["192.168.1.1".into(), "1.1.1.1".into()],
+                    sufijo_dns: "jomar.example".into(),
+                }]),
+            ),
+            fija(
+                id::WIFI,
+                Datos::Wifi(vec![Wifi {
+                    adaptador: "Intel(R) Wi-Fi 6 AX201".into(),
+                    estado: "conectado".into(),
+                    conexion: Some(ConexionWifi {
+                        ssid: "JOMAR-Oficina".into(),
+                        perfil: "JOMAR-Oficina".into(),
+                        bssid: "AA:BB:CC:DD:EE:FF".into(),
+                        senal_pct: 48,
+                        estandar: "Wi-Fi 6 (802.11ax)".into(),
+                        seguridad: "WPA2-Personal".into(),
+                        recepcion_kbps: 866_700,
+                        transmision_kbps: 433_300,
+                    }),
+                    error: None,
+                }]),
+            ),
+            fija(
+                id::UNIDADES_RED,
+                Datos::UnidadesRed(vec![
+                    UnidadRed {
+                        letra: "S:".into(),
+                        ruta: "\\\\servidor\\compartido".into(),
+                        conectada: true,
+                        recordada: true,
+                    },
+                    UnidadRed {
+                        letra: "Z:".into(),
+                        ruta: "\\\\nas\\copias".into(),
+                        conectada: false,
+                        recordada: true,
+                    },
+                ]),
+            ),
+            fija(
+                id::PROXY,
+                Datos::Proxy(Proxy {
+                    winhttp: String::new(),
+                    winhttp_excepciones: String::new(),
+                    usuario_error: None,
+                    usuario_autodeteccion: true,
+                    usuario_script: String::new(),
+                    usuario_servidor: "proxy.jomar.example:8080".into(),
+                    usuario_excepciones: "<local>".into(),
+                }),
+            ),
+            fija(
+                id::PUERTOS,
+                Datos::Puertos(vec![
+                    PuertoEscucha {
+                        puerto: 445,
+                        direcciones: vec!["0.0.0.0".into(), "::".into()],
+                        pid: 4,
+                        proceso: "System".into(),
+                    },
+                    PuertoEscucha {
+                        puerto: 5939,
+                        direcciones: vec!["127.0.0.1".into()],
+                        pid: 4321,
+                        proceso: String::new(),
+                    },
+                ]),
             ),
         ]
     }

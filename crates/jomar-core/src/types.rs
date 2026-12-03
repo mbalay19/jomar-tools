@@ -267,6 +267,105 @@ pub struct Actualizacion {
 }
 
 // ---------------------------------------------------------------------------
+// Red
+// ---------------------------------------------------------------------------
+
+/// Configuración IP de un adaptador de red.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigRed {
+    pub adaptador: String,
+    pub mac: String,
+    pub dhcp: Option<bool>,
+    pub servidor_dhcp: String,
+    pub ips: Vec<String>,
+    pub puertas_enlace: Vec<String>,
+    pub dns: Vec<String>,
+    pub sufijo_dns: String,
+}
+
+/// Adaptador Wi-Fi.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wifi {
+    pub adaptador: String,
+    /// «conectado», «desconectado»…
+    pub estado: String,
+    pub conexion: Option<ConexionWifi>,
+    /// Motivo por el que no se pudo leer la conexión estando conectado.
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConexionWifi {
+    pub ssid: String,
+    pub perfil: String,
+    /// MAC del punto de acceso.
+    pub bssid: String,
+    /// Calidad de la señal, 0–100.
+    pub senal_pct: u32,
+    /// «Wi-Fi 6 (802.11ax)»…
+    pub estandar: String,
+    /// «WPA2-Personal»…
+    pub seguridad: String,
+    pub recepcion_kbps: u32,
+    pub transmision_kbps: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnidadRed {
+    /// «Z:».
+    pub letra: String,
+    /// `\\servidor\carpeta`.
+    pub ruta: String,
+    /// Está conectada en esta sesión.
+    pub conectada: bool,
+    /// Windows la reconecta al iniciar sesión.
+    pub recordada: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Proxy {
+    /// Proxy del sistema (WinHTTP); vacío si la conexión es directa.
+    pub winhttp: String,
+    pub winhttp_excepciones: String,
+    /// Motivo por el que no se pudo leer el proxy del usuario.
+    pub usuario_error: Option<String>,
+    pub usuario_autodeteccion: bool,
+    /// URL del script de configuración automática (PAC).
+    pub usuario_script: String,
+    pub usuario_servidor: String,
+    pub usuario_excepciones: String,
+}
+
+impl Proxy {
+    /// Ni el sistema ni el usuario tienen proxy configurado.
+    pub fn directo(&self) -> bool {
+        self.winhttp.is_empty()
+            && self.usuario_script.is_empty()
+            && self.usuario_servidor.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PuertoEscucha {
+    pub puerto: u16,
+    /// Direcciones locales en las que escucha (`0.0.0.0`, `::`, `127.0.0.1`…).
+    pub direcciones: Vec<String>,
+    pub pid: u32,
+    /// Nombre del proceso; vacío si no se pudo averiguar.
+    pub proceso: String,
+}
+
+impl PuertoEscucha {
+    /// `true` si solo escucha en direcciones locales: no es accesible
+    /// desde la red.
+    pub fn solo_local(&self) -> bool {
+        self.direcciones
+            .iter()
+            .all(|d| d.starts_with("127.") || d == "::1")
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Discos físicos
 // ---------------------------------------------------------------------------
 
@@ -433,6 +532,33 @@ mod tests {
                 tipo: TipoElevacion::Desconocido
             }
         );
+    }
+
+    #[test]
+    fn proxy_directo_y_puerto_solo_local() {
+        let mut proxy = Proxy {
+            winhttp: String::new(),
+            winhttp_excepciones: String::new(),
+            usuario_error: None,
+            usuario_autodeteccion: true,
+            usuario_script: String::new(),
+            usuario_servidor: String::new(),
+            usuario_excepciones: String::new(),
+        };
+        // La detección automática sin script ni servidor no es un proxy.
+        assert!(proxy.directo());
+        proxy.usuario_servidor = "proxy.jomar.example:8080".into();
+        assert!(!proxy.directo());
+
+        let puerto = |direcciones: &[&str]| PuertoEscucha {
+            puerto: 5040,
+            direcciones: direcciones.iter().map(|d| (*d).to_owned()).collect(),
+            pid: 4,
+            proceso: String::new(),
+        };
+        assert!(puerto(&["127.0.0.1", "::1"]).solo_local());
+        assert!(!puerto(&["127.0.0.1", "0.0.0.0"]).solo_local());
+        assert!(!puerto(&["192.168.1.20"]).solo_local());
     }
 
     #[test]
