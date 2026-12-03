@@ -15,6 +15,9 @@ anyhow = "1.0"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 ratatui = "0.30"
+serde = { version = "1.0", features = ["derive"] }
+thiserror = "2.0"
+toml = { version = "1.2", default-features = false, features = ["parse", "serde"] }
 sysinfo = { version = "0.40", default-features = false, features = ["system", "disk", "network", "user"] }
 
 # El ejecutable viaja en un pen y se lanza en frío: priorizamos tamaño
