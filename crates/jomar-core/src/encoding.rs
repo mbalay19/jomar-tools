@@ -4,9 +4,9 @@
 //! Regla: primero UTF-8 válido; si no lo es, la página de códigos OEM del
 //! equipo. Las utilidades de consola de Windows escriben en la página OEM,
 //! que depende del idioma del sistema: 850 en castellano, 437 en inglés.
-//! Por eso en Windows se pregunta al sistema (`CP_OEMCP`) en lugar de
-//! suponer la 850. La tabla CP850 propia queda para los demás sistemas, para
-//! los tests y como último recurso si la conversión de Windows falla.
+//! Por eso en Windows se pregunta al sistema en lugar de suponer la 850. La
+//! tabla CP850 propia queda para los demás sistemas, para los tests y como
+//! último recurso si la conversión de Windows falla.
 
 const BOM_UTF8: [u8; 3] = [0xEF, 0xBB, 0xBF];
 const BOM_UTF16_LE: [u8; 2] = [0xFF, 0xFE];
@@ -39,22 +39,58 @@ pub fn cp850_a_texto(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// Página de códigos UTF-8 en Windows.
+#[cfg(windows)]
+const CP_UTF8: u32 = 65001;
+
+/// Página de códigos OEM del equipo.
+///
+/// No sirve `CP_OEMCP`: una herramienta cuyo manifiesto declara UTF-8 como
+/// página activa recibe 65001 también como página OEM, pero los procesos
+/// externos siguen escribiendo en la del idioma del sistema. Esa se
+/// pregunta a la configuración regional, que no depende del manifiesto.
+#[cfg(windows)]
+pub fn pagina_oem() -> u32 {
+    use windows::Win32::Globalization::{
+        CP_OEMCP, GetLocaleInfoEx, LOCALE_IDEFAULTCODEPAGE, LOCALE_NAME_SYSTEM_DEFAULT,
+        LOCALE_RETURN_NUMBER,
+    };
+
+    // Con LOCALE_RETURN_NUMBER el resultado es un entero de 32 bits escrito
+    // en el búfer, que ocupa dos unidades UTF-16.
+    let mut numero = [0u16; 2];
+    // SAFETY: el nombre de configuración regional es una constante válida
+    // y el búfer de salida es un slice local del tamaño que exige la API.
+    let escritas = unsafe {
+        GetLocaleInfoEx(
+            LOCALE_NAME_SYSTEM_DEFAULT,
+            LOCALE_IDEFAULTCODEPAGE | LOCALE_RETURN_NUMBER,
+            Some(&mut numero),
+        )
+    };
+    let pagina = u32::from(numero[0]) | (u32::from(numero[1]) << 16);
+    if escritas > 0 && pagina != 0 && pagina != CP_UTF8 {
+        pagina
+    } else {
+        CP_OEMCP
+    }
+}
+
 /// Decodifica bytes de la página OEM del equipo.
 #[cfg(windows)]
 pub fn oem_a_texto(bytes: &[u8]) -> String {
-    use windows::Win32::Globalization::{
-        CP_OEMCP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar,
-    };
+    use windows::Win32::Globalization::{MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar};
 
     if bytes.is_empty() {
         return String::new();
     }
+    let pagina = pagina_oem();
     let sin_opciones = MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0);
     // SAFETY: `MultiByteToWideChar` solo lee de `bytes` y escribe en el
     // búfer que se le pasa, ambos son slices válidos cuya longitud conoce
     // la envoltura del crate `windows`. La primera llamada, sin búfer de
     // salida, devuelve el número de unidades UTF-16 necesarias.
-    let necesarias = unsafe { MultiByteToWideChar(CP_OEMCP, sin_opciones, bytes, None) };
+    let necesarias = unsafe { MultiByteToWideChar(pagina, sin_opciones, bytes, None) };
     let Ok(necesarias) = usize::try_from(necesarias) else {
         return cp850_a_texto(bytes);
     };
@@ -64,7 +100,7 @@ pub fn oem_a_texto(bytes: &[u8]) -> String {
     let mut utf16 = vec![0u16; necesarias];
     // SAFETY: igual que arriba; el búfer de salida tiene exactamente el
     // tamaño que la propia API ha pedido.
-    let escritas = unsafe { MultiByteToWideChar(CP_OEMCP, sin_opciones, bytes, Some(&mut utf16)) };
+    let escritas = unsafe { MultiByteToWideChar(pagina, sin_opciones, bytes, Some(&mut utf16)) };
     match usize::try_from(escritas) {
         Ok(n) if n > 0 && n <= utf16.len() => String::from_utf16_lossy(&utf16[..n]),
         _ => cp850_a_texto(bytes),
@@ -108,6 +144,15 @@ pub fn decodificar_con(bytes: &[u8], reserva: impl FnOnce(&[u8]) -> String) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn la_pagina_oem_es_la_del_idioma_del_sistema() {
+        let pagina = pagina_oem();
+        // Nunca UTF-8 ni el comodín: tiene que ser una página concreta
+        // (850 en castellano, 437 en inglés…).
+        assert!(pagina > 1 && pagina != CP_UTF8, "página {pagina}");
+    }
 
     fn con_cp850(bytes: &[u8]) -> String {
         decodificar_con(bytes, cp850_a_texto)
