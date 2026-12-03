@@ -11,7 +11,13 @@ use std::process::{Command, Stdio};
 use crate::error::ErrorSonda;
 
 /// Nombre del lanzador de Windows Terminal.
-const LANZADOR: &str = "wt.exe";
+pub(crate) const LANZADOR: &str = "wt.exe";
+
+/// Prepara un argumento para `wt.exe`, que usa el punto y coma para separar
+/// sus propias órdenes: uno literal hay que pasárselo como `\;`.
+pub(crate) fn escapar_wt(argumento: &str) -> String {
+    argumento.replace(';', r"\;")
+}
 
 /// `true` si el proceso se ejecuta dentro de Windows Terminal, que lo
 /// anuncia a sus procesos hijos con la variable `WT_SESSION`.
@@ -65,8 +71,8 @@ pub fn abrir_en_windows_terminal(argumentos: &[String]) -> Result<(), ErrorSonda
     // toca la consola de esta instancia mientras se cierra.
     Command::new(lanzador)
         .arg("--")
-        .arg(ejecutable)
-        .args(argumentos)
+        .arg(escapar_wt(&ejecutable.to_string_lossy()))
+        .args(argumentos.iter().map(|a| escapar_wt(a)))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -96,6 +102,12 @@ mod tests {
         assert_eq!(buscar_en(Vec::new(), "wt.exe"), None);
 
         std::fs::remove_dir_all(&base).expect("limpiar");
+    }
+
+    #[test]
+    fn el_punto_y_coma_se_escapa_para_wt() {
+        assert_eq!(escapar_wt(r"E:\jomar-diag.exe"), r"E:\jomar-diag.exe");
+        assert_eq!(escapar_wt(r"E:\a;b\c"), r"E:\a\;b\c");
     }
 
     #[cfg(not(windows))]
