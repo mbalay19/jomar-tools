@@ -5,6 +5,7 @@
 //! Nada de braille ni de símbolos como ✓, que en conhost salen como un
 //! recuadro vacío.
 
+use jomar_core::pool::Estado;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -104,6 +105,37 @@ pub fn historial<'a>(
         .max(100)
         .style(Style::new().fg(tema::color_por_uso(ultimo as f64)));
     frame.render_widget(grafica, area);
+}
+
+/// Título de un apartado dentro de una lista de líneas desplazable:
+/// equivale a [`panel`] pero como una línea más del contenido.
+pub fn apartado(titulo: &str, ancho: u16) -> Line<'static> {
+    let titulo = format!(" {titulo} ");
+    let relleno = (ancho as usize).saturating_sub(titulo.chars().count() + 1);
+    Line::from(vec![
+        Span::styled("─", tema::tenue()),
+        Span::styled(titulo, tema::titulo()),
+        Span::styled("─".repeat(relleno), tema::tenue()),
+    ])
+}
+
+/// Línea que explica por qué una sonda aún no tiene datos. Devuelve `None`
+/// cuando sí los tiene.
+pub fn sin_datos<D>(estado: &Estado<D>) -> Option<Line<'static>> {
+    match estado {
+        Estado::Lista { .. } => None,
+        Estado::Pendiente => Some(texto_tenue("pendiente")),
+        Estado::Ejecutando { .. } => Some(Line::from(Span::styled("ejecutando…", tema::acento()))),
+        // Requerir administrador o no existir en este equipo no es un
+        // fallo: se cuenta con naturalidad, sin rojo.
+        Estado::Fallida { error, .. } if error.es_esperado() => {
+            Some(Line::from(Span::styled(error.to_string(), tema::aviso())))
+        }
+        Estado::Fallida { error, .. } => Some(Line::from(vec![
+            Span::styled("error: ", tema::critico()),
+            Span::raw(error.to_string()),
+        ])),
+    }
 }
 
 /// Mensaje centrado mientras aún no ha llegado la primera instantánea.

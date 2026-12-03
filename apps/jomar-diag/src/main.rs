@@ -2,10 +2,12 @@
 
 mod app;
 mod cli;
+mod config;
 mod live;
+mod sondas;
 mod ui;
 
-use std::sync::mpsc::RecvTimeoutError;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -39,10 +41,22 @@ fn ejecutar_tui() -> Result<()> {
     resultado
 }
 
-fn bucle(terminal: &mut DefaultTerminal) -> Result<()> {
+/// Prepara la aplicación: configuración, hilo de datos en vivo y sondas.
+fn preparar() -> Result<(App, Receiver<Mensaje>)> {
+    let (configuracion, aviso) = config::cargar();
     let (mensajes, peticiones) =
         live::lanzar().context("no se pudo arrancar el hilo de datos en vivo")?;
-    let mut app = App::new(peticiones);
+    let mut app = App::new(peticiones, sondas::todas(&configuracion))
+        .context("no se pudo crear el pool de sondas")?;
+    if let Some(aviso) = aviso {
+        app.avisar(aviso);
+    }
+    app.lanzar_sondas();
+    Ok((app, mensajes))
+}
+
+fn bucle(terminal: &mut DefaultTerminal) -> Result<()> {
+    let (mut app, mensajes) = preparar()?;
     loop {
         while let Ok(mensaje) = mensajes.try_recv() {
             app.recibir(mensaje);
@@ -70,8 +84,7 @@ fn bucle(terminal: &mut DefaultTerminal) -> Result<()> {
 /// cada sección como texto por la salida estándar. Sirve para revisar la
 /// interfaz sin terminal interactivo.
 fn volcado() -> Result<()> {
-    let (mensajes, peticiones) = live::lanzar()?;
-    let mut app = App::new(peticiones);
+    let (mut app, mensajes) = preparar()?;
     // Tres instantáneas: la primera siempre trae la CPU a cero y la tercera
     // llega ya con la cadencia normal de un segundo.
     let mut recibidas = 0;
@@ -86,6 +99,12 @@ fn volcado() -> Result<()> {
             Err(RecvTimeoutError::Timeout) => bail!("el hilo de datos no responde"),
             Err(RecvTimeoutError::Disconnected) => bail!("el hilo de datos ha terminado"),
         }
+    }
+    if !app.esperar_sondas(Duration::from_secs(60)) {
+        eprintln!("aviso: quedan sondas sin terminar");
+    }
+    if let Some(aviso) = app.aviso() {
+        println!("[aviso] {aviso}\n");
     }
     app.foco = app::Foco::Contenido;
     for seccion in Seccion::TODAS {

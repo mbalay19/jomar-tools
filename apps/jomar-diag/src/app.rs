@@ -2,20 +2,28 @@
 //! cosa de `ui`.
 
 use std::collections::VecDeque;
+use std::io;
+use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use jomar_core::alerts::UMBRAL_CPU_PCT;
 use jomar_core::format;
+use jomar_core::pool::{Estado, Pool};
+use jomar_core::probe::Contexto;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::widgets::TableState;
 
 use crate::live::{INTERVALO, Instantanea, Mensaje, Peticion, Proceso};
+use crate::sondas::{self, Datos, Sonda};
 
 /// Muestras de historial que se guardan para las gráficas (2 minutos).
 pub const HISTORIAL: usize = 120;
 /// Tiempo que permanece un aviso en la barra inferior.
 const DURACION_AVISO: Duration = Duration::from_secs(5);
+/// Hilos del pool de sondas. Suficientes para que una sonda lenta no
+/// retenga a las demás, sin saturar un equipo modesto.
+const HILOS_SONDAS: usize = 4;
 /// Líneas que avanza PgUp/PgDn en las secciones de texto.
 const PAGINA: usize = 10;
 
@@ -150,11 +158,16 @@ pub struct App {
     pub confirmacion: Option<Confirmacion>,
     aviso: Option<(String, Instant)>,
     peticiones: Sender<Peticion>,
+    pool: Pool<Datos>,
+    sondas: Vec<Sonda>,
 }
 
 impl App {
-    pub fn new(peticiones: Sender<Peticion>) -> Self {
-        Self {
+    /// Crea la aplicación. Las sondas no se lanzan hasta llamar a
+    /// [`App::lanzar_sondas`].
+    pub fn new(peticiones: Sender<Peticion>, sondas: Vec<Sonda>) -> io::Result<Self> {
+        let pool = Pool::new(HILOS_SONDAS, Contexto::default())?;
+        Ok(Self {
             seccion: Seccion::Resumen,
             foco: Foco::Menu,
             salir: false,
@@ -185,6 +198,50 @@ impl App {
             confirmacion: None,
             aviso: None,
             peticiones,
+            pool,
+            sondas,
+        })
+    }
+
+    /// Encola todas las sondas. Se van resolviendo en segundo plano.
+    pub fn lanzar_sondas(&self) {
+        for sonda in &self.sondas {
+            self.pool.lanzar(Arc::clone(sonda));
+        }
+    }
+
+    /// Estado actual de una sonda, para dibujarla.
+    pub fn sonda(&self, id: &str) -> Estado<Datos> {
+        self.pool.almacen().estado(id)
+    }
+
+    /// Sondas encoladas o en ejecución.
+    pub fn sondas_activas(&self) -> usize {
+        self.pool.almacen().activas()
+    }
+
+    /// Espera a que terminen las sondas en curso (modo sin interfaz).
+    pub fn esperar_sondas(&self, limite: Duration) -> bool {
+        self.pool.almacen().esperar_inactivo(limite)
+    }
+
+    /// Vuelve a lanzar las sondas de la sección actual.
+    fn refrescar_seccion(&mut self) {
+        let ids = sondas::de_seccion(self.seccion);
+        if ids.is_empty() {
+            self.avisar("Esta sección se refresca sola cada segundo");
+            return;
+        }
+        let mut lanzadas = 0;
+        for sonda in &self.sondas {
+            if ids.contains(&sonda.id()) && self.pool.lanzar(Arc::clone(sonda)) {
+                lanzadas += 1;
+            }
+        }
+        if lanzadas == 0 {
+            self.avisar("Ya se está actualizando esta sección");
+        } else {
+            self.avisar(format!("Actualizando {}…", self.seccion.titulo()));
         }
     }
 
@@ -348,7 +405,7 @@ impl App {
                 let indice = c as usize - '1' as usize;
                 self.seccion = Seccion::TODAS[indice];
             }
-            KeyCode::Char('r') => self.avisar("Los datos en vivo se refrescan solos cada segundo"),
+            KeyCode::Char('r') => self.refrescar_seccion(),
             KeyCode::Char('e') => self.avisar("Exportar: aún no disponible en esta versión"),
             KeyCode::Char('a') => {
                 self.avisar("Relanzar como administrador: aún no disponible en esta versión");
@@ -485,8 +542,13 @@ pub(crate) mod pruebas {
 
     use ratatui::crossterm::event::KeyEventState;
 
+    use jomar_core::error::ErrorSonda;
+    use jomar_core::probe::Probe;
+    use jomar_core::types::Conexion;
+
     use super::*;
     use crate::live::{Cpu, Interfaz, Memoria, Volumen};
+    use crate::sondas::id;
 
     const GB: u64 = 1024 * 1024 * 1024;
 
@@ -559,11 +621,47 @@ pub(crate) mod pruebas {
         }
     }
 
-    pub(crate) fn app_con_datos() -> (App, Receiver<Peticion>) {
+    /// Sonda simulada con una respuesta fija.
+    pub(crate) struct SondaFija {
+        pub id: &'static str,
+        pub respuesta: Result<Datos, ErrorSonda>,
+    }
+
+    impl Probe<Datos> for SondaFija {
+        fn id(&self) -> &'static str {
+            self.id
+        }
+        fn ejecutar(&self, _contexto: &Contexto) -> Result<Datos, ErrorSonda> {
+            self.respuesta.clone()
+        }
+    }
+
+    pub(crate) fn conexiones() -> Datos {
+        Datos::Conectividad(vec![
+            Conexion {
+                host: "login.microsoftonline.com".into(),
+                puerto: 443,
+                latencia_ms: Some(23),
+                error: None,
+            },
+            Conexion {
+                host: "jomarempuriabrava.com".into(),
+                puerto: 443,
+                latencia_ms: None,
+                error: Some("tiempo de espera agotado".into()),
+            },
+        ])
+    }
+
+    pub(crate) fn app_con_sondas(sondas: Vec<Sonda>) -> (App, Receiver<Peticion>) {
         let (tx, rx) = mpsc::channel();
-        let mut app = App::new(tx);
+        let mut app = App::new(tx, sondas).expect("crear la aplicación");
         app.recibir(Mensaje::Instantanea(Box::new(instantanea())));
         (app, rx)
+    }
+
+    pub(crate) fn app_con_datos() -> (App, Receiver<Peticion>) {
+        app_con_sondas(Vec::new())
     }
 
     fn pulsar(app: &mut App, codigo: KeyCode) {
@@ -690,6 +788,25 @@ pub(crate) mod pruebas {
         assert!(app.procesos.filtro.is_empty());
         pulsar(&mut app, KeyCode::Char('q'));
         assert!(app.salir);
+    }
+
+    #[test]
+    fn la_tecla_r_relanza_solo_las_sondas_de_la_seccion() {
+        let (mut app, _rx) = app_con_sondas(vec![Arc::new(SondaFija {
+            id: id::CONECTIVIDAD,
+            respuesta: Ok(conexiones()),
+        })]);
+        assert!(matches!(app.sonda(id::CONECTIVIDAD), Estado::Pendiente));
+
+        // En Resumen no hay sondas que relanzar.
+        pulsar(&mut app, KeyCode::Char('r'));
+        assert!(matches!(app.sonda(id::CONECTIVIDAD), Estado::Pendiente));
+
+        pulsar(&mut app, KeyCode::Char('6'));
+        pulsar(&mut app, KeyCode::Char('r'));
+        assert!(app.esperar_sondas(Duration::from_secs(10)));
+        assert!(matches!(app.sonda(id::CONECTIVIDAD), Estado::Lista { .. }));
+        assert_eq!(app.sondas_activas(), 0);
     }
 
     #[test]

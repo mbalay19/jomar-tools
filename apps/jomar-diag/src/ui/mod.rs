@@ -80,12 +80,25 @@ fn dibujar_cabecera(frame: &mut Frame, area: Rect, app: &App) {
         separador(),
         union,
     ]);
+    // A la derecha, las sondas que siguen trabajando y la hora.
+    let activas = app.sondas_activas();
+    let trabajando = match activas {
+        0 => String::new(),
+        1 => "1 sonda en curso  ".to_string(),
+        n => format!("{n} sondas en curso  "),
+    };
     let hora = Local::now().format("%d/%m/%Y %H:%M:%S ").to_string();
-    let [zona_izquierda, zona_hora] =
-        Layout::horizontal([Constraint::Min(0), Constraint::Length(hora.len() as u16)])
-            .areas(interior);
+    let ancho_derecha = (trabajando.chars().count() + hora.chars().count()) as u16;
+    let [zona_izquierda, zona_derecha] =
+        Layout::horizontal([Constraint::Min(0), Constraint::Length(ancho_derecha)]).areas(interior);
     frame.render_widget(Paragraph::new(izquierda), zona_izquierda);
-    frame.render_widget(Paragraph::new(hora), zona_hora);
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(trabajando, tema::acento()),
+            Span::raw(hora),
+        ])),
+        zona_derecha,
+    );
 }
 
 fn estilo_borde(con_foco: bool) -> ratatui::style::Style {
@@ -318,8 +331,14 @@ mod tests {
     use ratatui::backend::TestBackend;
 
     use super::*;
-    use crate::app::pruebas::app_con_datos;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use jomar_core::error::ErrorSonda;
+
+    use crate::app::pruebas::{SondaFija, app_con_datos, app_con_sondas, conexiones};
     use crate::app::{Confirmacion, Foco};
+    use crate::sondas::id;
 
     fn pintar(app: &mut App, ancho: u16, alto: u16) -> String {
         let mut terminal =
@@ -352,7 +371,7 @@ mod tests {
     #[test]
     fn sin_datos_muestra_que_esta_recogiendo() {
         let (tx, _rx) = mpsc::channel();
-        let mut app = App::new(tx);
+        let mut app = App::new(tx, Vec::new()).expect("crear la aplicación");
         for seccion in &Seccion::TODAS[..6] {
             app.seccion = *seccion;
             assert!(pintar(&mut app, 100, 30).contains("Recogiendo datos"));
@@ -395,6 +414,39 @@ mod tests {
         app.confirmacion = None;
         app.ayuda = true;
         assert!(pintar(&mut app, 120, 36).contains("Relanzar como administrador"));
+    }
+
+    fn red_con(respuesta: Result<crate::sondas::Datos, ErrorSonda>) -> String {
+        let (mut app, _rx) = app_con_sondas(vec![Arc::new(SondaFija {
+            id: id::CONECTIVIDAD,
+            respuesta,
+        })]);
+        app.seccion = Seccion::Red;
+        let antes = pintar(&mut app, 120, 36);
+        assert!(antes.contains("pendiente"), "{antes}");
+        app.lanzar_sondas();
+        assert!(app.esperar_sondas(Duration::from_secs(10)));
+        pintar(&mut app, 120, 36)
+    }
+
+    #[test]
+    fn red_muestra_la_conectividad_con_latencias_y_fallos() {
+        let texto = red_con(Ok(conexiones()));
+        assert!(texto.contains("login.microsoftonline.com:443"), "{texto}");
+        assert!(texto.contains("23 ms"), "{texto}");
+        assert!(texto.contains("tiempo de espera agotado"), "{texto}");
+    }
+
+    #[test]
+    fn una_sonda_fallida_muestra_el_error_en_su_panel() {
+        let texto = red_con(Err(ErrorSonda::Fallo("sin acceso a la red".into())));
+        assert!(texto.contains("error: sin acceso a la red"), "{texto}");
+        // El resto de la sección sigue ahí.
+        assert!(texto.contains("Ethernet"), "{texto}");
+
+        let texto = red_con(Err(ErrorSonda::RequiereAdmin));
+        assert!(texto.contains("requiere administrador"), "{texto}");
+        assert!(!texto.contains("error:"), "{texto}");
     }
 
     #[test]
