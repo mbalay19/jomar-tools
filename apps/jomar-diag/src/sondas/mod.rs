@@ -10,10 +10,10 @@ use jomar_core::probe::{Contexto, Probe};
 use jomar_core::sistema;
 use jomar_core::types::{
     Activacion, Actualizacion, Antivirus, Bateria, Conexion, ConfigRed, Defender, DiscoFisico,
-    DispositivoConError, FiabilidadDisco, Hardware, Impresora, MemoriaFisica, MiembroGrupo, Office,
-    Perfil, PerfilFirewall, Programa, ProgramaInicio, Proxy, PuertoEscucha, SeguridadSistema,
-    ServicioDetenido, Sesion, TareaProgramada, Tpm, UnidadRed, Union, UsuarioActual, UsuarioLocal,
-    Video, VolumenBitlocker, Wifi, Windows,
+    DispositivoConError, Evento, FiabilidadDisco, Hardware, Impresora, MemoriaFisica, MiembroGrupo,
+    Office, Perfil, PerfilFirewall, Programa, ProgramaInicio, Proxy, PuertoEscucha,
+    SeguridadSistema, ServicioDetenido, Sesion, TareaProgramada, Tpm, UnidadRed, Union,
+    UsuarioActual, UsuarioLocal, Video, VolumenBitlocker, Wifi, Windows,
 };
 
 use crate::app::Seccion;
@@ -55,6 +55,9 @@ pub mod id {
     pub const SERVICIOS: &str = "servicios";
     pub const INICIO: &str = "inicio";
     pub const TAREAS: &str = "tareas";
+    pub const APAGADOS: &str = "apagados";
+    pub const EVENTOS_SISTEMA: &str = "eventos_sistema";
+    pub const EVENTOS_APLICACION: &str = "eventos_aplicacion";
 }
 
 /// Datos que puede devolver una sonda.
@@ -98,6 +101,8 @@ pub enum Datos {
     Servicios(Vec<ServicioDetenido>),
     Inicio(Vec<ProgramaInicio>),
     Tareas(Vec<TareaProgramada>),
+    /// La comparten las tres sondas del registro de eventos.
+    Eventos(Vec<Evento>),
 }
 
 pub type Sonda = Arc<dyn Probe<Datos>>;
@@ -185,6 +190,15 @@ pub fn todas(config: &Config) -> Vec<Sonda> {
         consulta(id::TAREAS, || {
             sistema::tareas_programadas().map(Datos::Tareas)
         }),
+        consulta(id::APAGADOS, || {
+            sistema::apagados_inesperados().map(Datos::Eventos)
+        }),
+        consulta(id::EVENTOS_SISTEMA, || {
+            sistema::eventos_sistema().map(Datos::Eventos)
+        }),
+        consulta(id::EVENTOS_APLICACION, || {
+            sistema::eventos_aplicacion().map(Datos::Eventos)
+        }),
         consulta(id::ACTUALIZACIONES, || {
             sistema::actualizaciones().map(Datos::Actualizaciones)
         }),
@@ -246,6 +260,7 @@ pub fn de_seccion(seccion: Seccion) -> &'static [&'static str] {
         ],
         Seccion::Software => &[id::WINDOWS, id::ACTIVACION, id::OFFICE, id::PROGRAMAS],
         Seccion::Servicios => &[id::SERVICIOS, id::INICIO, id::TAREAS],
+        Seccion::Eventos => &[id::APAGADOS, id::EVENTOS_SISTEMA, id::EVENTOS_APLICACION],
         _ => &[],
     }
 }

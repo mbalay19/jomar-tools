@@ -660,12 +660,12 @@ pub(crate) mod pruebas {
     use jomar_core::probe::Probe;
     use jomar_core::types::{
         Activacion, Actualizacion, Antivirus, Bateria, Bios, Conexion, ConexionWifi, ConfigRed,
-        Defender, DiscoFisico, DispositivoConError, Equipo, EstadoAd, EstadoLicencia,
+        Defender, DiscoFisico, DispositivoConError, Equipo, EstadoAd, EstadoLicencia, Evento,
         FiabilidadDisco, Grafica, Hardware, Impresora, MemoriaFisica, MiembroGrupo, ModuloRam,
-        Monitor, Office, OrigenPrograma, Perfil, PerfilFirewall, PlacaBase, Procesador, Programa,
-        ProgramaInicio, Proxy, PuertoEscucha, SaludDisco, SeguridadSistema, ServicioDetenido,
-        Sesion, TareaProgramada, TipoEntra, Tpm, UnidadRed, Union, UnionEntra, UsuarioActual,
-        UsuarioLocal, Video, VolumenBitlocker, Wifi, Windows,
+        Monitor, NivelEvento, Office, OrigenPrograma, Perfil, PerfilFirewall, PlacaBase,
+        Procesador, Programa, ProgramaInicio, Proxy, PuertoEscucha, SaludDisco, SeguridadSistema,
+        ServicioDetenido, Sesion, TareaProgramada, TipoEntra, Tpm, UnidadRed, Union, UnionEntra,
+        UsuarioActual, UsuarioLocal, Video, VolumenBitlocker, Wifi, Windows,
     };
 
     use super::*;
@@ -1320,6 +1320,67 @@ pub(crate) mod pruebas {
                         accion: String::new(),
                     },
                 ]),
+            ),
+            fija(
+                id::APAGADOS,
+                Datos::Eventos(vec![
+                    Evento {
+                        registro: "System".into(),
+                        proveedor: "Microsoft-Windows-WER-SystemErrorReporting".into(),
+                        id: 1001,
+                        nivel: NivelEvento::Error,
+                        fecha: 1_796_000_000,
+                        mensaje:
+                            "El equipo se reinició tras una comprobación de errores: 0x0000009f"
+                                .into(),
+                        veces: 1,
+                    },
+                    Evento {
+                        registro: "System".into(),
+                        proveedor: "Microsoft-Windows-Kernel-Power".into(),
+                        id: 41,
+                        nivel: NivelEvento::Critico,
+                        fecha: 1_795_999_000,
+                        mensaje: "El sistema se reinició sin apagarse limpiamente primero.".into(),
+                        veces: 1,
+                    },
+                ]),
+            ),
+            fija(
+                id::EVENTOS_SISTEMA,
+                Datos::Eventos(vec![
+                    Evento {
+                        registro: "System".into(),
+                        proveedor: "Microsoft-Windows-Kernel-Power".into(),
+                        id: 41,
+                        nivel: NivelEvento::Critico,
+                        fecha: 1_796_250_000,
+                        mensaje: "El sistema se reinició sin apagarse limpiamente primero.".into(),
+                        veces: 1,
+                    },
+                    Evento {
+                        registro: "System".into(),
+                        proveedor: "Service Control Manager".into(),
+                        id: 7031,
+                        nivel: NivelEvento::Error,
+                        fecha: 1_796_290_000,
+                        mensaje: "El servicio Cola de impresión terminó de forma inesperada."
+                            .into(),
+                        veces: 12,
+                    },
+                ]),
+            ),
+            fija(
+                id::EVENTOS_APLICACION,
+                Datos::Eventos(vec![Evento {
+                    registro: "Application".into(),
+                    proveedor: "Application Error".into(),
+                    id: 1000,
+                    nivel: NivelEvento::Error,
+                    fecha: 1_796_280_000,
+                    mensaje: String::new(),
+                    veces: 3,
+                }]),
             ),
         ]
     }

@@ -566,6 +566,42 @@ pub fn autor_tarea(autor: &str) -> String {
     }
 }
 
+/// Segundos entre el origen de las fechas de Windows (1601) y el de Unix
+/// (1970).
+const SEGUNDOS_1601_A_1970: i64 = 11_644_473_600;
+
+/// Convierte un `FILETIME` (décimas de microsegundo desde 1601, en UTC) en
+/// segundos desde 1970.
+pub fn filetime_a_unix(filetime: u64) -> i64 {
+    i64::try_from(filetime / 10_000_000).unwrap_or(i64::MAX) - SEGUNDOS_1601_A_1970
+}
+
+/// Deja el mensaje de un evento en una sola línea, sin espacios repetidos
+/// ni saltos, y lo recorta a `maximo` caracteres.
+pub fn limpiar_mensaje(mensaje: &str, maximo: usize) -> String {
+    let mut limpio = String::new();
+    for palabra in mensaje.split_whitespace() {
+        if !limpio.is_empty() {
+            limpio.push(' ');
+        }
+        limpio.push_str(palabra);
+    }
+    if limpio.chars().count() > maximo {
+        limpio = limpio.chars().take(maximo).collect();
+    }
+    limpio
+}
+
+/// Explicación, en cristiano, de los eventos de apagado inesperado.
+pub fn descripcion_apagado(id: u32) -> &'static str {
+    match id {
+        41 => "el equipo se reinició sin apagarse bien (corte de corriente o cuelgue)",
+        6008 => "el apagado anterior fue inesperado",
+        1001 => "pantallazo azul",
+        _ => "evento de apagado",
+    }
+}
+
 /// Estado de un adaptador Wi-Fi (`WLAN_INTERFACE_STATE`).
 pub fn estado_wifi(valor: i32) -> &'static str {
     match valor {
@@ -965,6 +1001,25 @@ mod tests {
         assert_eq!(estado_tarea(None), "estado desconocido");
         assert_eq!(autor_tarea(" Lenovo "), "Lenovo");
         assert_eq!(autor_tarea("$(@%SystemRoot%\\system32\\x.dll,-600)"), "");
+    }
+
+    #[test]
+    fn fechas_y_mensajes_de_eventos() {
+        // 1 de enero de 1970 y una fecha conocida (2026-12-03 12:00:00 UTC).
+        assert_eq!(filetime_a_unix(116_444_736_000_000_000), 0);
+        assert_eq!(
+            filetime_a_unix(116_444_736_000_000_000 + 1_796_299_200 * 10_000_000),
+            1_796_299_200
+        );
+        assert_eq!(
+            limpiar_mensaje("  El servicio\r\n\tCola de impresión   terminó.\n", 100),
+            "El servicio Cola de impresión terminó."
+        );
+        // El recorte cuenta caracteres, no bytes.
+        assert_eq!(limpiar_mensaje("ñandú ñandú", 5), "ñandú");
+        assert_eq!(limpiar_mensaje("", 10), "");
+        assert!(descripcion_apagado(41).contains("corte de corriente"));
+        assert_eq!(descripcion_apagado(1001), "pantallazo azul");
     }
 
     #[test]

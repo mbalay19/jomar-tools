@@ -88,6 +88,45 @@ pub fn recortar(texto: &str, ancho: usize) -> String {
     recortado
 }
 
+/// Parte un texto en líneas de `ancho` caracteres como mucho, cortando
+/// por los espacios. Si no cabe en `maximo` líneas, la última termina en
+/// puntos suspensivos.
+pub fn partir(texto: &str, ancho: usize, maximo: usize) -> Vec<String> {
+    let ancho = ancho.max(1);
+    let mut lineas: Vec<String> = Vec::new();
+    let mut actual = String::new();
+    for palabra in texto.split_whitespace() {
+        let largo = actual.chars().count();
+        let cabe = largo == 0 || largo + 1 + palabra.chars().count() <= ancho;
+        if !cabe {
+            lineas.push(std::mem::take(&mut actual));
+        }
+        if !actual.is_empty() {
+            actual.push(' ');
+        }
+        actual.push_str(palabra);
+    }
+    if !actual.is_empty() {
+        lineas.push(actual);
+    }
+    let sobra = lineas.len() > maximo;
+    lineas.truncate(maximo);
+    if let Some(ultima) = lineas.last_mut() {
+        if sobra {
+            // Hueco para los puntos suspensivos aunque la línea esté llena.
+            let visible: String = ultima.chars().take(ancho.saturating_sub(1)).collect();
+            *ultima = format!("{visible}{}", simbolos::actual().elipsis);
+        } else {
+            // Una palabra más larga que el ancho (una ruta, una URL).
+            *ultima = recortar(ultima, ancho);
+        }
+    }
+    for linea in &mut lineas {
+        *linea = recortar(linea, ancho);
+    }
+    lineas
+}
+
 /// Párrafo con desplazamiento vertical. Acota `desplazamiento` al contenido
 /// real, de modo que la tecla Fin puede pedir «lo máximo» sin más.
 pub fn parrafo_desplazable(
@@ -239,4 +278,44 @@ pub fn no_disponible(frame: &mut Frame, area: Rect) {
         Paragraph::new(texto_tenue("Sección aún no disponible en esta versión.")),
         area,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recortar_cuenta_caracteres_y_avisa_con_puntos_suspensivos() {
+        assert_eq!(recortar("corto", 10), "corto");
+        assert_eq!(recortar("justo", 5), "justo");
+        assert_eq!(recortar("demasiado largo", 9), "demasiad…");
+        // La eñe y los acentos cuentan como un carácter.
+        assert_eq!(recortar("ñandúes", 7), "ñandúes");
+        assert_eq!(recortar("ñandúes", 4), "ñan…");
+        assert_eq!(recortar("abc", 0), "…");
+    }
+
+    #[test]
+    fn partir_corta_por_espacios_y_limita_las_lineas() {
+        let texto = "El servicio Cola de impresión terminó de forma inesperada";
+        assert_eq!(
+            partir(texto, 24, 5),
+            [
+                "El servicio Cola de",
+                "impresión terminó de",
+                "forma inesperada"
+            ]
+        );
+        // Si no cabe en las líneas pedidas, la última lo indica.
+        assert_eq!(
+            partir(texto, 24, 2),
+            ["El servicio Cola de", "impresión terminó de…"]
+        );
+        assert_eq!(partir("cabe entero", 40, 2), ["cabe entero"]);
+        assert!(partir("", 40, 2).is_empty());
+        assert!(partir("algo", 40, 0).is_empty());
+        // Una palabra más larga que el ancho se recorta en su línea.
+        let lineas = partir("C:\\ruta\\muy\\larga\\fichero.exe falló", 10, 3);
+        assert!(lineas.iter().all(|l| l.chars().count() <= 10), "{lineas:?}");
+    }
 }

@@ -5,7 +5,7 @@
 use crate::error::ErrorSonda;
 use crate::types::{
     Activacion, Actualizacion, Antivirus, Bateria, ConfigRed, Defender, DiscoFisico,
-    DispositivoConError, Elevacion, FiabilidadDisco, Hardware, Impresora, MemoriaFisica,
+    DispositivoConError, Elevacion, Evento, FiabilidadDisco, Hardware, Impresora, MemoriaFisica,
     MiembroGrupo, Office, Perfil, PerfilFirewall, Programa, ProgramaInicio, Proxy, PuertoEscucha,
     SeguridadSistema, ServicioDetenido, Sesion, TareaProgramada, Tpm, UnidadRed, Union,
     UsuarioActual, UsuarioLocal, Video, VolumenBitlocker, Wifi, Windows,
@@ -165,6 +165,18 @@ pub fn programas_inicio() -> Result<Vec<ProgramaInicio>, ErrorSonda> {
 }
 
 pub fn tareas_programadas() -> Result<Vec<TareaProgramada>, ErrorSonda> {
+    no_disponible()
+}
+
+pub fn eventos_sistema() -> Result<Vec<Evento>, ErrorSonda> {
+    no_disponible()
+}
+
+pub fn eventos_aplicacion() -> Result<Vec<Evento>, ErrorSonda> {
+    no_disponible()
+}
+
+pub fn apagados_inesperados() -> Result<Vec<Evento>, ErrorSonda> {
     no_disponible()
 }
 

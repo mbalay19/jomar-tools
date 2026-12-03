@@ -4,6 +4,7 @@
 mod consola;
 mod discos;
 mod elevacion;
+mod eventos;
 mod hardware;
 mod red;
 mod registro;
@@ -30,6 +31,7 @@ use windows::core::{PCWSTR, PWSTR};
 pub use consola::{IconoConsola, poner_icono_consola};
 pub use discos::{discos_fisicos, fiabilidad_discos};
 pub use elevacion::{elevacion, esta_elevado, relanzar_elevado};
+pub use eventos::{apagados_inesperados, eventos_aplicacion, eventos_sistema};
 pub use hardware::{baterias, dispositivos_con_error, hardware, impresoras, memoria_fisica, video};
 pub use red::{config_red, proxy, puertos_escucha, unidades_red, wifi};
 pub use seguridad::{
@@ -388,6 +390,38 @@ mod tests {
                 .iter()
                 .all(|t| !t.ruta.to_lowercase().starts_with("\\microsoft\\"))
         );
+    }
+
+    #[test]
+    fn eventos_sin_fallos_inesperados() {
+        use crate::types::NivelEvento;
+
+        for eventos in [
+            eventos_sistema().expect("registro del sistema"),
+            eventos_aplicacion().expect("registro de aplicaciones"),
+        ] {
+            for e in &eventos {
+                assert!(!e.proveedor.is_empty(), "{e:?}");
+                assert!(e.veces >= 1 && e.fecha > 1_600_000_000, "{e:?}");
+                assert!(
+                    matches!(e.nivel, NivelEvento::Critico | NivelEvento::Error),
+                    "{e:?}"
+                );
+            }
+            // Agrupados: no hay dos con el mismo origen e identificador.
+            let mut claves: Vec<_> = eventos.iter().map(|e| (&e.proveedor, e.id)).collect();
+            claves.sort();
+            claves.dedup();
+            assert_eq!(claves.len(), eventos.len());
+        }
+        let apagados = apagados_inesperados().expect("apagados inesperados");
+        assert!(
+            apagados
+                .iter()
+                .all(|e| [41, 6008, 1001].contains(&e.id) && e.veces == 1)
+        );
+        // Del más reciente al más antiguo.
+        assert!(apagados.windows(2).all(|par| par[0].fecha >= par[1].fecha));
     }
 
     #[test]

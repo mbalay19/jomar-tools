@@ -783,6 +783,58 @@ pub struct TareaProgramada {
     pub accion: String,
 }
 
+// ---------------------------------------------------------------------------
+// Eventos
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NivelEvento {
+    Critico,
+    Error,
+    Aviso,
+    Informacion,
+}
+
+impl NivelEvento {
+    /// Interpreta el nivel de un evento de Windows. El 0 («siempre se
+    /// registra») lo usan los orígenes antiguos para eventos informativos.
+    pub fn de_codigo(codigo: u8) -> Self {
+        match codigo {
+            1 => Self::Critico,
+            2 => Self::Error,
+            3 => Self::Aviso,
+            _ => Self::Informacion,
+        }
+    }
+
+    pub fn texto(self) -> &'static str {
+        match self {
+            Self::Critico => "crítico",
+            Self::Error => "error",
+            Self::Aviso => "aviso",
+            Self::Informacion => "información",
+        }
+    }
+}
+
+/// Evento del registro de Windows, o grupo de eventos iguales.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Evento {
+    /// «System» o «Application».
+    pub registro: String,
+    /// Origen del evento («Service Control Manager», «Disk»…).
+    pub proveedor: String,
+    pub id: u32,
+    pub nivel: NivelEvento,
+    /// Fecha del evento (del más reciente, si es un grupo), en segundos
+    /// desde 1970.
+    pub fecha: i64,
+    /// Mensaje en una sola línea; vacío si Windows no sabe redactarlo.
+    pub mensaje: String,
+    /// Cuántas veces se ha repetido en el periodo consultado.
+    pub veces: u32,
+}
+
 /// Tipo de token del proceso, según `TokenElevationType`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TipoElevacion {
@@ -995,6 +1047,16 @@ mod tests {
         assert!(!servicio(1077).ha_fallado());
         assert!(servicio(1).ha_fallado());
         assert!(servicio(1067).ha_fallado());
+    }
+
+    #[test]
+    fn nivel_de_un_evento_desde_el_codigo_de_windows() {
+        assert_eq!(NivelEvento::de_codigo(1), NivelEvento::Critico);
+        assert_eq!(NivelEvento::de_codigo(2), NivelEvento::Error);
+        assert_eq!(NivelEvento::de_codigo(3), NivelEvento::Aviso);
+        assert_eq!(NivelEvento::de_codigo(4), NivelEvento::Informacion);
+        assert_eq!(NivelEvento::de_codigo(0), NivelEvento::Informacion);
+        assert_eq!(NivelEvento::Critico.texto(), "crítico");
     }
 
     #[test]

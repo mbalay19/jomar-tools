@@ -182,6 +182,7 @@ fn dibujar_contenido(frame: &mut Frame, area: Rect, app: &mut App) {
         Seccion::Hardware => secciones::hardware::dibujar(frame, interior, app),
         Seccion::Software => secciones::software::dibujar(frame, interior, app),
         Seccion::Servicios => secciones::servicios::dibujar(frame, interior, app),
+        Seccion::Eventos => secciones::eventos::dibujar(frame, interior, app),
         _ => piezas::no_disponible(frame, interior),
     }
 }
@@ -882,6 +883,57 @@ mod tests {
         for esperado in [
             "√ Todos los servicios automáticos están en marcha.",
             "Ningún programa arranca con la sesión.",
+            "requiere administrador",
+        ] {
+            assert!(texto.contains(esperado), "falta «{esperado}» en:\n{texto}");
+        }
+        assert!(!texto.contains("error:"), "{texto}");
+    }
+
+    #[test]
+    fn eventos_muestra_apagados_y_errores_agrupados() {
+        let texto = seccion_de_ejemplo(Seccion::Eventos);
+        for esperado in [
+            "pantallazo azul  (WER-SystemErrorReporting 1001)",
+            "El equipo se reinició tras una comprobación de errores: 0x0000009f",
+            "el equipo se reinició sin apagarse bien",
+            "(Kernel-Power 41)",
+            "× crítico Kernel-Power 41  1 vez",
+            "! error   Service Control Manager 7031  12 veces",
+            "El servicio Cola de impresión terminó de forma inesperada.",
+            "! error   Application Error 1000  3 veces",
+            "(Windows no tiene la descripción de este evento)",
+        ] {
+            assert!(texto.contains(esperado), "falta «{esperado}» en:\n{texto}");
+        }
+    }
+
+    #[test]
+    fn eventos_sin_nada_que_señalar() {
+        use crate::sondas::Datos;
+
+        let sondas = crate::app::pruebas::sondas_de_ejemplo()
+            .into_iter()
+            .map(|sonda| -> crate::sondas::Sonda {
+                let respuesta = match sonda.id() {
+                    id::APAGADOS | id::EVENTOS_SISTEMA => Ok(Datos::Eventos(Vec::new())),
+                    id::EVENTOS_APLICACION => Err(ErrorSonda::RequiereAdmin),
+                    _ => return sonda,
+                };
+                Arc::new(SondaFija {
+                    id: sonda.id(),
+                    respuesta,
+                })
+            })
+            .collect();
+        let (mut app, _rx) = app_con_sondas(sondas);
+        app.lanzar_sondas();
+        assert!(app.esperar_sondas(Duration::from_secs(10)));
+        app.seccion = Seccion::Eventos;
+        let texto = pintar(&mut app, 140, 90);
+        for esperado in [
+            "√ Ninguno en los últimos 30 días.",
+            "√ Sin errores en las últimas 24 horas.",
             "requiere administrador",
         ] {
             assert!(texto.contains(esperado), "falta «{esperado}» en:\n{texto}");

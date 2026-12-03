@@ -3,6 +3,7 @@
 pub mod cpu;
 pub mod discos;
 pub mod dominio;
+pub mod eventos;
 pub mod hardware;
 pub mod memoria;
 pub mod procesos;
