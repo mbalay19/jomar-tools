@@ -4,8 +4,8 @@
 
 use crate::error::ErrorSonda;
 use crate::types::{
-    Actualizacion, Antivirus, Defender, MiembroGrupo, Perfil, PerfilFirewall, SeguridadSistema,
-    Sesion, Tpm, Union, UsuarioActual, UsuarioLocal, VolumenBitlocker,
+    Actualizacion, Antivirus, Defender, Elevacion, MiembroGrupo, Perfil, PerfilFirewall,
+    SeguridadSistema, Sesion, Tpm, Union, UsuarioActual, UsuarioLocal, VolumenBitlocker,
 };
 
 fn no_disponible<T>() -> Result<T, ErrorSonda> {
@@ -16,6 +16,10 @@ fn no_disponible<T>() -> Result<T, ErrorSonda> {
 
 pub fn esta_elevado() -> bool {
     false
+}
+
+pub fn elevacion() -> Result<Elevacion, ErrorSonda> {
+    no_disponible()
 }
 
 pub fn relanzar_elevado(_argumentos: &[String]) -> Result<(), ErrorSonda> {

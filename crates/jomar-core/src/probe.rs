@@ -5,7 +5,9 @@ use crate::error::ErrorSonda;
 /// Datos del entorno que una sonda puede necesitar para decidir qué hacer.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Contexto {
-    /// La herramienta se ejecuta con un token elevado.
+    /// La herramienta se ejecuta con un token elevado. Es informativo:
+    /// una sonda no debe usarlo para decidir si lo intenta o no, porque es
+    /// Windows quien dice, al denegar el acceso, que hace falta elevación.
     pub admin: bool,
 }
 
@@ -17,16 +19,11 @@ pub struct Contexto {
 /// los informes se pueden probar con sondas simuladas en cualquier sistema.
 ///
 /// `ejecutar` se llama desde un hilo del pool y puede tardar. No debe entrar
-/// en pánico: cualquier problema se devuelve como [`ErrorSonda`].
+/// en pánico: cualquier problema se devuelve como [`ErrorSonda`]. Si Windows
+/// deniega el acceso, el error es [`ErrorSonda::RequiereAdmin`].
 pub trait Probe<D>: Send + Sync {
     /// Identificador estable; es la clave en el almacén de resultados.
     fn id(&self) -> &'static str;
-
-    /// Si es `true` y no hay elevación, el pool ni siquiera la ejecuta y
-    /// deja como resultado [`ErrorSonda::RequiereAdmin`].
-    fn requiere_admin(&self) -> bool {
-        false
-    }
 
     fn ejecutar(&self, contexto: &Contexto) -> Result<D, ErrorSonda>;
 }

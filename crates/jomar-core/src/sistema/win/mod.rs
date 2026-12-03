@@ -21,7 +21,7 @@ use windows::Win32::Security::{
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::core::{PCWSTR, PWSTR};
 
-pub use elevacion::{esta_elevado, relanzar_elevado};
+pub use elevacion::{elevacion, esta_elevado, relanzar_elevado};
 pub use seguridad::{
     actualizaciones, antivirus, bitlocker, defender, firewall, seguridad_sistema, tpm,
 };
@@ -113,6 +113,29 @@ impl TokenProceso {
         // válido y `token` es una variable local donde escribir el handle.
         unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token)? };
         Ok(Self(token))
+    }
+
+    /// Lee una clase de información que es un entero de 32 bits, como
+    /// `TokenElevation` o `TokenElevationType`.
+    ///
+    /// La longitud que se declara tiene que ser exactamente la del dato:
+    /// con un búfer mayor, `TokenElevation` falla con ERROR_BAD_LENGTH. Por
+    /// eso estas clases no se leen con [`TokenProceso::informacion`].
+    fn entero(&self, clase: TOKEN_INFORMATION_CLASS) -> windows::core::Result<u32> {
+        let mut valor = 0u32;
+        let mut escritos = 0u32;
+        // SAFETY: el búfer es una variable local de 4 bytes y se declara
+        // esa misma longitud.
+        unsafe {
+            GetTokenInformation(
+                self.0,
+                clase,
+                Some((&raw mut valor).cast()),
+                size_of::<u32>() as u32,
+                &raw mut escritos,
+            )?;
+        }
+        Ok(valor)
     }
 
     /// Lee una clase de información de tamaño variable. El búfer es de
@@ -247,6 +270,30 @@ mod tests {
         assert!(!union.ad_nombre.is_empty());
         assert!(union.entra_error.is_none(), "{:?}", union.entra_error);
         assert!(!union.resumen().is_empty());
+    }
+
+    #[test]
+    fn el_acceso_denegado_se_traduce_en_requiere_administrador() {
+        use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
+
+        // Código Win32, como lo devuelven las API `Net…`.
+        assert_eq!(
+            error_win32(ERROR_ACCESS_DENIED.0, "leer"),
+            ErrorSonda::RequiereAdmin
+        );
+        // HRESULT, tanto el genérico como el de un error Win32 envuelto.
+        let generico = windows::core::Error::from_hresult(E_ACCESSDENIED);
+        assert_eq!(error_windows(&generico, "leer"), ErrorSonda::RequiereAdmin);
+        let envuelto = windows::core::Error::from_hresult(ERROR_ACCESS_DENIED.to_hresult());
+        assert_eq!(error_windows(&envuelto, "leer"), ErrorSonda::RequiereAdmin);
+        // Cualquier otro error no se disfraza de falta de permisos.
+        let otro = error_win32(2, "leer");
+        assert!(
+            matches!(&otro, ErrorSonda::Fallo(m) if m.contains("leer")),
+            "{otro:?}"
+        );
+        let otro = windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL);
+        assert!(matches!(error_windows(&otro, "leer"), ErrorSonda::Fallo(_)));
     }
 
     #[test]

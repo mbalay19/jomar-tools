@@ -266,9 +266,103 @@ pub struct Actualizacion {
     pub instalada_el: String,
 }
 
+/// Tipo de token del proceso, según `TokenElevationType`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TipoElevacion {
+    /// Token único, sin pareja: UAC desactivado, la cuenta Administrador
+    /// integrada o un usuario estándar.
+    Predeterminado,
+    /// Token completo de un administrador: el proceso está elevado.
+    Completo,
+    /// Token filtrado de un administrador: el proceso no está elevado.
+    Limitado,
+    Desconocido,
+}
+
+impl TipoElevacion {
+    /// Interpreta el valor de `TOKEN_ELEVATION_TYPE`.
+    pub fn de_codigo(codigo: u32) -> Self {
+        match codigo {
+            1 => Self::Predeterminado,
+            2 => Self::Completo,
+            3 => Self::Limitado,
+            _ => Self::Desconocido,
+        }
+    }
+}
+
+/// Elevación del proceso.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Elevacion {
+    pub elevado: bool,
+    pub tipo: TipoElevacion,
+}
+
+impl Elevacion {
+    /// Interpreta lo leído del token: `TOKEN_ELEVATION.TokenIsElevated` y
+    /// `TOKEN_ELEVATION_TYPE`. Manda el primero; si no se pudo leer, solo
+    /// un token completo se considera elevado.
+    pub fn de_token(token_elevado: Option<u32>, tipo: Option<u32>) -> Self {
+        let tipo = tipo.map_or(TipoElevacion::Desconocido, TipoElevacion::de_codigo);
+        let elevado = match token_elevado {
+            Some(valor) => valor != 0,
+            None => tipo == TipoElevacion::Completo,
+        };
+        Self { elevado, tipo }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tipo_de_elevacion_desde_el_codigo_de_windows() {
+        assert_eq!(TipoElevacion::de_codigo(1), TipoElevacion::Predeterminado);
+        assert_eq!(TipoElevacion::de_codigo(2), TipoElevacion::Completo);
+        assert_eq!(TipoElevacion::de_codigo(3), TipoElevacion::Limitado);
+        for raro in [0, 4, u32::MAX] {
+            assert_eq!(TipoElevacion::de_codigo(raro), TipoElevacion::Desconocido);
+        }
+    }
+
+    #[test]
+    fn elevacion_desde_los_datos_del_token() {
+        let caso = |elevado, tipo| Elevacion::de_token(elevado, tipo);
+        // Administrador que ha aceptado el UAC.
+        assert_eq!(
+            caso(Some(1), Some(2)),
+            Elevacion {
+                elevado: true,
+                tipo: TipoElevacion::Completo
+            }
+        );
+        // El mismo administrador sin elevar.
+        assert_eq!(
+            caso(Some(0), Some(3)),
+            Elevacion {
+                elevado: false,
+                tipo: TipoElevacion::Limitado
+            }
+        );
+        // UAC desactivado o cuenta Administrador integrada: elevado sin pareja.
+        assert!(caso(Some(1), Some(1)).elevado);
+        // Usuario estándar.
+        assert!(!caso(Some(0), Some(1)).elevado);
+        // Cualquier valor distinto de cero cuenta como elevado.
+        assert!(caso(Some(0xFFFF_FFFF), None).elevado);
+        // Sin TokenElevation decide el tipo, y solo el completo eleva.
+        assert!(caso(None, Some(2)).elevado);
+        assert!(!caso(None, Some(3)).elevado);
+        assert!(!caso(None, Some(1)).elevado);
+        assert_eq!(
+            caso(None, None),
+            Elevacion {
+                elevado: false,
+                tipo: TipoElevacion::Desconocido
+            }
+        );
+    }
 
     fn entra(tipo: TipoEntra, tenant: &str) -> UnionEntra {
         UnionEntra {

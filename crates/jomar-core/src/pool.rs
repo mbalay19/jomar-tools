@@ -233,23 +233,21 @@ fn trabajar<D>(almacen: &Almacen<D>, trabajos: &Mutex<Receiver<Sonda<D>>>, conte
             return; // El pool se ha soltado.
         };
         let inicio = Instant::now();
-        let resultado = if sonda.requiere_admin() && !contexto.admin {
-            Err(ErrorSonda::RequiereAdmin)
-        } else {
-            // En release se compila con `panic = "abort"` y esto no captura
-            // nada; por eso las sondas devuelven errores en vez de entrar
-            // en pánico. En debug y en tests sí evita perder el hilo.
-            panic::catch_unwind(AssertUnwindSafe(|| sonda.ejecutar(&contexto))).unwrap_or_else(
-                |carga| {
-                    let motivo = carga
-                        .downcast_ref::<&str>()
-                        .map(|s| (*s).to_owned())
-                        .or_else(|| carga.downcast_ref::<String>().cloned())
-                        .unwrap_or_else(|| "motivo desconocido".into());
-                    Err(ErrorSonda::Panico(motivo))
-                },
-            )
-        };
+        // La sonda se ejecuta siempre, haya o no elevación: si le hace
+        // falta, Windows le denegará el acceso y ella lo dirá.
+        //
+        // En release se compila con `panic = "abort"` y esto no captura
+        // nada; por eso las sondas devuelven errores en vez de entrar
+        // en pánico. En debug y en tests sí evita perder el hilo.
+        let resultado = panic::catch_unwind(AssertUnwindSafe(|| sonda.ejecutar(&contexto)))
+            .unwrap_or_else(|carga| {
+                let motivo = carga
+                    .downcast_ref::<&str>()
+                    .map(|s| (*s).to_owned())
+                    .or_else(|| carga.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "motivo desconocido".into());
+                Err(ErrorSonda::Panico(motivo))
+            });
         let duracion = inicio.elapsed();
         let estado = match resultado {
             Ok(datos) => Estado::Lista {
@@ -273,7 +271,6 @@ mod tests {
     /// Sonda simulada: su comportamiento lo decide una función.
     struct Simulada<F> {
         id: &'static str,
-        admin: bool,
         accion: F,
     }
 
@@ -284,9 +281,6 @@ mod tests {
         fn id(&self) -> &'static str {
             self.id
         }
-        fn requiere_admin(&self) -> bool {
-            self.admin
-        }
         fn ejecutar(&self, contexto: &Contexto) -> Result<u32, ErrorSonda> {
             (self.accion)(contexto)
         }
@@ -296,11 +290,7 @@ mod tests {
     where
         F: Fn(&Contexto) -> Result<u32, ErrorSonda> + Send + Sync + 'static,
     {
-        Arc::new(Simulada {
-            id,
-            admin: false,
-            accion,
-        })
+        Arc::new(Simulada { id, accion })
     }
 
     fn pool(admin: bool) -> Pool<u32> {
@@ -343,36 +333,27 @@ mod tests {
     }
 
     #[test]
-    fn sin_elevacion_no_ejecuta_las_sondas_de_admin() {
+    fn la_elevacion_no_decide_si_una_sonda_se_ejecuta() {
+        // Quien dice que hace falta administrador es la propia consulta,
+        // cuando Windows le deniega el acceso; el pool la lanza siempre.
         let ejecuciones = Arc::new(AtomicUsize::new(0));
-        let crear = |ejecuciones: Arc<AtomicUsize>| -> Arc<dyn Probe<u32>> {
-            Arc::new(Simulada {
-                id: "bitlocker",
-                admin: true,
-                accion: move |_: &Contexto| {
-                    ejecuciones.fetch_add(1, Ordering::SeqCst);
-                    Ok(1)
-                },
-            })
-        };
-
-        let sin_admin = pool(false);
-        sin_admin.lanzar(crear(Arc::clone(&ejecuciones)));
-        assert!(sin_admin.almacen().esperar_inactivo(ESPERA));
-        assert!(matches!(
-            sin_admin.almacen().estado("bitlocker"),
-            Estado::Fallida {
-                error: ErrorSonda::RequiereAdmin,
-                ..
-            }
-        ));
-        assert_eq!(ejecuciones.load(Ordering::SeqCst), 0);
-
-        let con_admin = pool(true);
-        con_admin.lanzar(crear(Arc::clone(&ejecuciones)));
-        assert!(con_admin.almacen().esperar_inactivo(ESPERA));
-        assert_eq!(con_admin.almacen().datos("bitlocker").as_deref(), Some(&1));
-        assert_eq!(ejecuciones.load(Ordering::SeqCst), 1);
+        for admin in [false, true] {
+            let cuenta = Arc::clone(&ejecuciones);
+            let pool = pool(admin);
+            pool.lanzar(sonda("bitlocker", move |_| {
+                cuenta.fetch_add(1, Ordering::SeqCst);
+                Err(ErrorSonda::RequiereAdmin)
+            }));
+            assert!(pool.almacen().esperar_inactivo(ESPERA));
+            assert!(matches!(
+                pool.almacen().estado("bitlocker"),
+                Estado::Fallida {
+                    error: ErrorSonda::RequiereAdmin,
+                    ..
+                }
+            ));
+        }
+        assert_eq!(ejecuciones.load(Ordering::SeqCst), 2);
     }
 
     #[test]

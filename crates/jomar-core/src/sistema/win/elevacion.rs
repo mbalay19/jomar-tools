@@ -3,7 +3,7 @@
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_CANCELLED, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
-use windows::Win32::Security::{TOKEN_ELEVATION, TokenElevation};
+use windows::Win32::Security::{TokenElevation, TokenElevationType};
 use windows::Win32::System::Threading::{GetExitCodeProcess, GetProcessId, WaitForSingleObject};
 use windows::Win32::UI::Shell::{
     SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
@@ -14,25 +14,50 @@ use windows::core::{PCWSTR, w};
 use super::{TokenProceso, ancho, error_windows};
 use crate::diagnostico;
 use crate::error::ErrorSonda;
-use crate::sistema::terminal::{LANZADOR, en_windows_terminal, escapar_wt, ruta_windows_terminal};
+use crate::types::Elevacion;
 
-/// `true` si el proceso se ejecuta con un token elevado.
+/// Elevación del proceso actual, leída de su propio token.
 ///
 /// Se mira `TokenElevation` y no la pertenencia al grupo de administradores:
 /// con UAC, un administrador sin elevar tiene el grupo en su token pero
-/// desactivado, y las consultas que exigen privilegios le fallarían igual.
+/// desactivado. `TokenElevationType` se lee además para contrastar y como
+/// reserva si la primera consulta fallara.
+pub fn elevacion() -> Result<Elevacion, ErrorSonda> {
+    let token = TokenProceso::abrir()
+        .map_err(|e| error_windows(&e, "no se pudo abrir el token del proceso"))?;
+    let elevado = token.entero(TokenElevation);
+    let tipo = token.entero(TokenElevationType);
+    match (elevado, tipo) {
+        (Ok(elevado), tipo) => {
+            if let Err(error) = &tipo {
+                diagnostico::anotar(format!("TokenElevationType no disponible: {error}"));
+            }
+            Ok(Elevacion::de_token(Some(elevado), tipo.ok()))
+        }
+        (Err(error), Ok(tipo)) => {
+            diagnostico::anotar(format!(
+                "TokenElevation no disponible ({error}); se decide por TokenElevationType"
+            ));
+            Ok(Elevacion::de_token(None, Some(tipo)))
+        }
+        (Err(error), Err(_)) => Err(error_windows(
+            &error,
+            "no se pudo consultar la elevación del proceso",
+        )),
+    }
+}
+
+/// `true` si el proceso se ejecuta con un token elevado. Si la consulta
+/// falla se responde `false`, pero el fallo queda anotado en el registro de
+/// diagnóstico: no debe confundirse con «no elevado».
 pub fn esta_elevado() -> bool {
-    let Ok(token) = TokenProceso::abrir() else {
-        return false;
-    };
-    let Ok(bufer) = token.informacion(TokenElevation) else {
-        return false;
-    };
-    // SAFETY: `GetTokenInformation(TokenElevation)` ha escrito un
-    // TOKEN_ELEVATION (4 bytes) al principio de un búfer de al menos 8
-    // bytes alineado a 8.
-    let elevacion = unsafe { &*bufer.as_ptr().cast::<TOKEN_ELEVATION>() };
-    elevacion.TokenIsElevated != 0
+    match elevacion() {
+        Ok(elevacion) => elevacion.elevado,
+        Err(error) => {
+            diagnostico::anotar(format!("elevación desconocida: {error}"));
+            false
+        }
+    }
 }
 
 /// Entrecomilla un argumento para la línea de órdenes de Windows, solo si
@@ -41,11 +66,6 @@ fn entrecomillar(argumento: &str) -> String {
     if !argumento.is_empty() && !argumento.contains([' ', '\t', '"']) {
         return argumento.to_owned();
     }
-    entre_comillas(argumento)
-}
-
-/// Pone un argumento entre comillas, lo necesite o no.
-fn entre_comillas(argumento: &str) -> String {
     // Reglas de CommandLineToArgvW: las barras invertidas solo son
     // especiales delante de una comilla.
     let mut salida = String::from('"');
@@ -71,23 +91,12 @@ fn entre_comillas(argumento: &str) -> String {
 }
 
 /// Línea de parámetros con los argumentos originales de la herramienta.
-fn parametros_directos(argumentos: &[String]) -> String {
+fn parametros(argumentos: &[String]) -> String {
     argumentos
         .iter()
         .map(|a| entrecomillar(a))
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-/// Línea de parámetros para que `wt.exe` ejecute la herramienta:
-/// `-- "<ejecutable>" <argumentos>`. La ruta va siempre entre comillas.
-fn parametros_wt(ejecutable: &str, argumentos: &[String]) -> String {
-    let mut parametros = format!("-- {}", entre_comillas(&escapar_wt(ejecutable)));
-    for argumento in argumentos {
-        parametros.push(' ');
-        parametros.push_str(&entrecomillar(&escapar_wt(argumento)));
-    }
-    parametros
 }
 
 /// Tiempo que se observa a la instancia recién lanzada antes de darla por
@@ -108,16 +117,10 @@ enum Arranque {
 /// Decide si el lanzamiento puede darse por bueno. Solo entonces debe
 /// cerrarse la instancia original: si la nueva muere al arrancar, el
 /// usuario se quedaría sin ninguna.
-fn veredicto(por_terminal: bool, arranque: Arranque) -> Result<(), ErrorSonda> {
-    match (por_terminal, arranque) {
-        (_, Arranque::Vivo | Arranque::Desconocido) => Ok(()),
-        // `wt.exe` es solo un lanzador: entrega la orden a Windows Terminal
-        // y termina. Que salga con 0 es lo normal.
-        (true, Arranque::Terminado(0)) => Ok(()),
-        (true, Arranque::Terminado(codigo)) => Err(ErrorSonda::Fallo(format!(
-            "Windows Terminal no ha arrancado (código {codigo})"
-        ))),
-        (false, Arranque::Terminado(codigo)) => Err(ErrorSonda::Fallo(format!(
+fn veredicto(arranque: Arranque) -> Result<(), ErrorSonda> {
+    match arranque {
+        Arranque::Vivo | Arranque::Desconocido => Ok(()),
+        Arranque::Terminado(codigo) => Err(ErrorSonda::Fallo(format!(
             "la instancia elevada se ha cerrado nada más arrancar (código {codigo})"
         ))),
     }
@@ -127,33 +130,14 @@ fn veredicto(por_terminal: bool, arranque: Arranque) -> Result<(), ErrorSonda> {
 /// el aviso de UAC). Si devuelve `Ok`, la nueva instancia está en marcha en
 /// su propia ventana y esta debería terminar.
 ///
-/// Dentro de Windows Terminal se eleva el propio terminal para que la nueva
-/// instancia siga en él; lanzada directamente acabaría en la consola
-/// clásica. Si eso falla, se relanza el ejecutable sin más.
+/// Se eleva siempre el propio ejecutable, también dentro de Windows
+/// Terminal. Elevar `wt.exe` no sirve: es un lanzador que entrega la orden
+/// al Windows Terminal que ya esté abierto, y este, que no está elevado,
+/// crea el proceso sin elevar y sin que llegue a salir el aviso de UAC.
 pub fn relanzar_elevado(argumentos: &[String]) -> Result<(), ErrorSonda> {
     let ejecutable = std::env::current_exe()
         .map_err(|e| ErrorSonda::Fallo(format!("no se pudo localizar el ejecutable: {e}")))?;
-    let ejecutable = ejecutable.to_string_lossy().into_owned();
-    let en_terminal = en_windows_terminal();
-    let lanzador = ruta_windows_terminal();
-    diagnostico::anotar(format!(
-        "relanzar elevado: en Windows Terminal={en_terminal}, wt.exe={lanzador:?}"
-    ));
-    if en_terminal && lanzador.is_some() {
-        let intento = lanzar_elevado(LANZADOR, &parametros_wt(&ejecutable, argumentos))
-            .and_then(|arranque| veredicto(true, arranque));
-        match intento {
-            Ok(()) => return Ok(()),
-            // Cancelar el aviso de UAC es una decisión del usuario: no se
-            // le vuelve a preguntar con el segundo intento.
-            Err(error @ ErrorSonda::NoDisponible(_)) => return Err(error),
-            Err(error) => diagnostico::anotar(format!(
-                "relanzar elevado: falla por Windows Terminal ({error}); se lanza el ejecutable"
-            )),
-        }
-    }
-    lanzar_elevado(&ejecutable, &parametros_directos(argumentos))
-        .and_then(|arranque| veredicto(false, arranque))
+    lanzar_elevado(&ejecutable.to_string_lossy(), &parametros(argumentos)).and_then(veredicto)
 }
 
 /// Ejecuta un programa con el verbo «runas», que pide elevación, y observa
@@ -224,7 +208,7 @@ fn lanzar_elevado(programa: &str, parametros: &str) -> Result<Arranque, ErrorSon
         Arranque::Desconocido
     };
     diagnostico::anotar(format!(
-        "PID {pid} tras {ESPERA_ARRANQUE_MS} ms: {arranque:?}"
+        "PID {pid} tras un máximo de {ESPERA_ARRANQUE_MS} ms: {arranque:?}"
     ));
     Ok(arranque)
 }
@@ -244,6 +228,11 @@ impl Drop for ProcesoLanzado {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::TipoElevacion;
+
+    fn argumentos(lista: &[&str]) -> Vec<String> {
+        lista.iter().map(|a| (*a).to_owned()).collect()
+    }
 
     #[test]
     fn entrecomilla_solo_lo_necesario() {
@@ -257,36 +246,12 @@ mod tests {
         assert_eq!(entrecomillar("di \"hola\""), "\"di \\\"hola\\\"\"");
     }
 
-    fn argumentos(lista: &[&str]) -> Vec<String> {
-        lista.iter().map(|a| (*a).to_owned()).collect()
-    }
-
     #[test]
-    fn parametros_para_windows_terminal() {
-        // La ruta va siempre entre comillas, tenga espacios o no.
+    fn parametros_del_relanzamiento() {
+        assert_eq!(parametros(&[]), "");
         assert_eq!(
-            parametros_wt(r"E:\jomar-diag.exe", &[]),
-            r#"-- "E:\jomar-diag.exe""#
-        );
-        assert_eq!(
-            parametros_wt(
-                r"E:\Mis herramientas\jomar-diag.exe",
-                &argumentos(&["--report", "--out", r"E:\mis informes"])
-            ),
-            r#"-- "E:\Mis herramientas\jomar-diag.exe" --report --out "E:\mis informes""#
-        );
-        // Comillas y barra final dentro de un argumento.
-        assert_eq!(
-            parametros_wt(
-                r"E:\jomar-diag.exe",
-                &argumentos(&[r#"di "hola""#, r"E:\con espacio\", ""])
-            ),
-            r#"-- "E:\jomar-diag.exe" "di \"hola\"" "E:\con espacio\\" """#
-        );
-        // El punto y coma separaría órdenes de wt.exe.
-        assert_eq!(
-            parametros_wt(r"E:\a;b\jomar-diag.exe", &argumentos(&["x;y"])),
-            r#"-- "E:\a\;b\jomar-diag.exe" x\;y"#
+            parametros(&argumentos(&["--out", r"E:\mis informes"])),
+            r#"--out "E:\mis informes""#
         );
     }
 
@@ -301,10 +266,9 @@ mod tests {
             "",
             "sencillo",
         ]);
-        let ruta = r"E:\Mis herramientas\jomar-diag.exe";
         // Windows trata distinto el primer elemento (el programa), así que
-        // se antepone el lanzador, como hará ShellExecute.
-        let linea = ancho(&format!("wt.exe {}", parametros_wt(ruta, &originales)));
+        // se antepone uno, como hará ShellExecute con el ejecutable.
+        let linea = ancho(&format!("jomar-diag.exe {}", parametros(&originales)));
         let mut cuantos = 0;
         // SAFETY: `linea` es UTF-16 terminada en nulo; el resultado es un
         // vector de `cuantos` cadenas válidas que se libera con la guarda.
@@ -316,39 +280,41 @@ mod tests {
                 .map(|i| (*puntero.add(i)).to_string().expect("UTF-16 válido"))
                 .collect()
         };
-        let mut esperados = vec!["wt.exe".to_owned(), "--".to_owned(), ruta.to_owned()];
+        let mut esperados = vec!["jomar-diag.exe".to_owned()];
         esperados.extend(originales);
         assert_eq!(analizados, esperados);
     }
 
     #[test]
-    fn parametros_del_relanzamiento_directo() {
-        assert_eq!(parametros_directos(&[]), "");
-        assert_eq!(
-            parametros_directos(&argumentos(&["--out", r"E:\mis informes"])),
-            r#"--out "E:\mis informes""#
-        );
-    }
-
-    #[test]
     fn solo_se_da_por_bueno_un_lanzamiento_que_sigue_en_marcha() {
-        // Lanzado directamente: el proceso elevado tiene que seguir vivo.
-        assert!(veredicto(false, Arranque::Vivo).is_ok());
-        assert!(veredicto(false, Arranque::Desconocido).is_ok());
+        assert!(veredicto(Arranque::Vivo).is_ok());
+        assert!(veredicto(Arranque::Desconocido).is_ok());
         for codigo in [0, 1, 0xC000_0409] {
-            let error = veredicto(false, Arranque::Terminado(codigo)).expect_err("ha muerto");
+            let error = veredicto(Arranque::Terminado(codigo)).expect_err("ha muerto");
             assert!(!error.es_esperado(), "{error:?}");
         }
-        // Por Windows Terminal: el lanzador termina bien enseguida.
-        assert!(veredicto(true, Arranque::Vivo).is_ok());
-        assert!(veredicto(true, Arranque::Terminado(0)).is_ok());
-        assert!(veredicto(true, Arranque::Terminado(1)).is_err());
     }
 
     #[test]
-    fn consultar_la_elevacion_no_falla() {
-        // El valor depende de cómo se lancen los tests; basta con que la
-        // consulta funcione y sea estable.
-        assert_eq!(esta_elevado(), esta_elevado());
+    fn la_elevacion_se_lee_del_token_sin_errores() {
+        // La regresión que esto vigila: la consulta fallaba siempre y el
+        // fallo se confundía con «no elevado». Aquí tiene que responder, y
+        // con las dos clases de información coherentes entre sí.
+        let token = TokenProceso::abrir().expect("token del proceso");
+        let elevado = token.entero(TokenElevation).expect("TokenElevation");
+        let tipo = token
+            .entero(TokenElevationType)
+            .expect("TokenElevationType");
+        assert!(elevado <= 1, "TokenIsElevated = {elevado}");
+        let leida = elevacion().expect("elevación");
+        assert_eq!(leida, Elevacion::de_token(Some(elevado), Some(tipo)));
+        assert_ne!(leida.tipo, TipoElevacion::Desconocido);
+        // Un token limitado nunca está elevado y uno completo siempre.
+        match leida.tipo {
+            TipoElevacion::Limitado => assert!(!leida.elevado),
+            TipoElevacion::Completo => assert!(leida.elevado),
+            _ => {}
+        }
+        assert_eq!(esta_elevado(), leida.elevado);
     }
 }
