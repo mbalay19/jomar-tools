@@ -60,11 +60,11 @@ fn activar_diagnostico(args: &cli::Args) {
     }));
     let (padre, nombre_padre) = proceso_padre();
     diagnostico::anotar(format!(
-        "inicio: jomar-diag {} exe={:?} padre={padre} ({nombre_padre}) elevado={} WT_SESSION={:?} \
-         directorio={:?} argumentos={:?}",
+        "inicio: jomar-diag {} exe={:?} padre={padre} ({nombre_padre}) elevacion={:?} \
+         WT_SESSION={:?} directorio={:?} argumentos={:?}",
         env!("CARGO_PKG_VERSION"),
         std::env::current_exe().unwrap_or_default(),
-        sistema::esta_elevado(),
+        sistema::elevacion(),
         std::env::var_os("WT_SESSION"),
         std::env::current_dir().unwrap_or_default(),
         std::env::args_os().skip(1).collect::<Vec<_>>(),
@@ -120,7 +120,10 @@ fn preparar() -> Result<(App, Receiver<Mensaje>)> {
     if let Some(aviso) = aviso {
         app.avisar(aviso);
     }
+    // Estando elevado no se ofrece: Windows Terminal abriría la herramienta
+    // en su ventana de siempre, sin elevar, y se perdería el administrador.
     app.ofrecer_wt = cfg!(windows)
+        && !app.admin
         && !sistema::en_windows_terminal()
         && sistema::ruta_windows_terminal().is_some();
     app.lanzar_sondas();

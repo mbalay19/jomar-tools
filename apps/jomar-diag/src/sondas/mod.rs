@@ -61,7 +61,6 @@ pub type Sonda = Arc<dyn Probe<Datos>>;
 /// Sonda que se limita a llamar a una consulta de `jomar_core::sistema`.
 struct Consulta {
     id: &'static str,
-    requiere_admin: bool,
     consulta: fn() -> Result<Datos, ErrorSonda>,
 }
 
@@ -70,30 +69,13 @@ impl Probe<Datos> for Consulta {
         self.id
     }
 
-    fn requiere_admin(&self) -> bool {
-        self.requiere_admin
-    }
-
     fn ejecutar(&self, _contexto: &Contexto) -> Result<Datos, ErrorSonda> {
         (self.consulta)()
     }
 }
 
 fn consulta(id: &'static str, consulta: fn() -> Result<Datos, ErrorSonda>) -> Sonda {
-    Arc::new(Consulta {
-        id,
-        requiere_admin: false,
-        consulta,
-    })
-}
-
-/// Consulta que Windows solo responde a un proceso elevado.
-fn consulta_admin(id: &'static str, consulta: fn() -> Result<Datos, ErrorSonda>) -> Sonda {
-    Arc::new(Consulta {
-        id,
-        requiere_admin: true,
-        consulta,
-    })
+    Arc::new(Consulta { id, consulta })
 }
 
 /// Todas las sondas de la herramienta, ya configuradas. El orden es el de
@@ -106,9 +88,9 @@ pub fn todas(config: &Config) -> Vec<Sonda> {
         }),
         consulta(id::DEFENDER, || sistema::defender().map(Datos::Defender)),
         consulta(id::FIREWALL, || sistema::firewall().map(Datos::Firewall)),
-        consulta_admin(id::BITLOCKER, || sistema::bitlocker().map(Datos::Bitlocker)),
+        consulta(id::BITLOCKER, || sistema::bitlocker().map(Datos::Bitlocker)),
         consulta(id::ANTIVIRUS, || sistema::antivirus().map(Datos::Antivirus)),
-        consulta_admin(id::TPM, || sistema::tpm().map(Datos::Tpm)),
+        consulta(id::TPM, || sistema::tpm().map(Datos::Tpm)),
         consulta(id::USUARIO_ACTUAL, || {
             sistema::usuario_actual().map(Datos::UsuarioActual)
         }),
@@ -178,15 +160,5 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn solo_bitlocker_y_tpm_exigen_administrador() {
-        let con_admin: Vec<&str> = todas(&Config::default())
-            .iter()
-            .filter(|s| s.requiere_admin())
-            .map(|s| s.id())
-            .collect();
-        assert_eq!(con_admin, [id::BITLOCKER, id::TPM]);
     }
 }

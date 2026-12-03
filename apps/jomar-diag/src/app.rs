@@ -246,6 +246,8 @@ impl App {
         if !self.ofrecer_wt {
             self.avisar(if sistema::en_windows_terminal() {
                 "Ya se está ejecutando en Windows Terminal"
+            } else if self.admin {
+                "Como administrador no se cambia a Windows Terminal: se perdería la elevación"
             } else {
                 "Windows Terminal no está instalado en este equipo"
             });
