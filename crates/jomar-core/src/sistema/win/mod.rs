@@ -1,0 +1,291 @@
+//! Implementación para Windows con APIs nativas (crate `windows`), WMI y
+//! registro. Todo el `unsafe` del proyecto está en este directorio.
+
+mod elevacion;
+mod registro;
+mod seguridad;
+mod union;
+mod usuarios;
+mod wmi;
+
+use core::ffi::c_void;
+
+use windows::Win32::Foundation::{
+    CloseHandle, E_ACCESSDENIED, HANDLE, HLOCAL, LocalFree, WIN32_ERROR,
+};
+use windows::Win32::NetworkManagement::NetManagement::NetApiBufferFree;
+use windows::Win32::Security::{
+    GetTokenInformation, LookupAccountSidW, PSID, SID_NAME_USE, TOKEN_INFORMATION_CLASS,
+    TOKEN_QUERY,
+};
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::core::{PCWSTR, PWSTR};
+
+pub use elevacion::{esta_elevado, relanzar_elevado};
+pub use seguridad::{
+    actualizaciones, antivirus, bitlocker, defender, firewall, seguridad_sistema, tpm,
+};
+pub use union::union;
+pub use usuarios::{administradores, perfiles, sesiones, usuario_actual, usuarios_locales};
+
+use crate::error::ErrorSonda;
+
+/// `ERROR_ACCESS_DENIED`.
+const ACCESO_DENEGADO: u32 = 5;
+
+/// Convierte un texto en UTF-16 terminado en nulo, como esperan las APIs
+/// `…W` de Windows.
+fn ancho(texto: &str) -> Vec<u16> {
+    texto.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Copia una cadena UTF-16 de Windows. Un puntero nulo da una cadena vacía.
+///
+/// # Safety
+/// Si no es nulo, `puntero` debe apuntar a una cadena UTF-16 terminada en
+/// nulo y válida durante la llamada.
+unsafe fn texto(puntero: PWSTR) -> String {
+    if puntero.is_null() {
+        return String::new();
+    }
+    // SAFETY: el llamante garantiza que la cadena es válida y termina en nulo.
+    String::from_utf16_lossy(unsafe { puntero.as_wide() })
+}
+
+/// Error a partir de un código Win32 (los que devuelven las APIs `Net…`).
+fn error_win32(codigo: u32, operacion: &str) -> ErrorSonda {
+    if codigo == ACCESO_DENEGADO {
+        return ErrorSonda::RequiereAdmin;
+    }
+    let mensaje = WIN32_ERROR(codigo).to_hresult().message();
+    ErrorSonda::Fallo(format!("{operacion}: {} (código {codigo})", mensaje.trim()))
+}
+
+/// Error a partir de un `windows::core::Error`.
+fn error_windows(error: &windows::core::Error, operacion: &str) -> ErrorSonda {
+    if error.code() == E_ACCESSDENIED {
+        return ErrorSonda::RequiereAdmin;
+    }
+    ErrorSonda::Fallo(format!(
+        "{operacion}: {} ({:#010X})",
+        error.message().trim(),
+        error.code().0
+    ))
+}
+
+/// Memoria reservada por las APIs `Net…`; se libera con `NetApiBufferFree`.
+struct BufferNet(*const c_void);
+
+impl Drop for BufferNet {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: el puntero lo devolvió una API `Net…` y solo se libera
+            // aquí, una vez.
+            unsafe {
+                NetApiBufferFree(Some(self.0));
+            }
+        }
+    }
+}
+
+/// Memoria reservada con `LocalAlloc` por una API de Windows.
+struct MemoriaLocal(*mut c_void);
+
+impl Drop for MemoriaLocal {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: el puntero lo reservó Windows con `LocalAlloc` y solo
+            // se libera aquí, una vez.
+            unsafe {
+                LocalFree(Some(HLOCAL(self.0)));
+            }
+        }
+    }
+}
+
+/// Token del proceso actual abierto para consulta.
+struct TokenProceso(HANDLE);
+
+impl TokenProceso {
+    fn abrir() -> windows::core::Result<Self> {
+        let mut token = HANDLE::default();
+        // SAFETY: `GetCurrentProcess` devuelve un pseudo-handle siempre
+        // válido y `token` es una variable local donde escribir el handle.
+        unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token)? };
+        Ok(Self(token))
+    }
+
+    /// Lee una clase de información de tamaño variable. El búfer es de
+    /// `u64` para garantizar la alineación de las estructuras que Windows
+    /// escribe en él (contienen punteros).
+    fn informacion(&self, clase: TOKEN_INFORMATION_CLASS) -> windows::core::Result<Vec<u64>> {
+        let mut necesario = 0u32;
+        // SAFETY: llamada de sondeo sin búfer; solo escribe en `necesario`.
+        // Falla a propósito con ERROR_INSUFFICIENT_BUFFER.
+        let _ = unsafe { GetTokenInformation(self.0, clase, None, 0, &raw mut necesario) };
+        let mut bufer = vec![0u64; (necesario as usize).div_ceil(8).max(1)];
+        let capacidad = u32::try_from(bufer.len() * 8).unwrap_or(u32::MAX);
+        // SAFETY: el búfer tiene `capacidad` bytes escribibles y está
+        // alineado a 8 bytes.
+        unsafe {
+            GetTokenInformation(
+                self.0,
+                clase,
+                Some(bufer.as_mut_ptr().cast()),
+                capacidad,
+                &raw mut necesario,
+            )?;
+        }
+        Ok(bufer)
+    }
+}
+
+impl Drop for TokenProceso {
+    fn drop(&mut self) {
+        // SAFETY: el handle lo abrió `OpenProcessToken` y solo se cierra aquí.
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+/// Cuenta a la que corresponde un SID.
+struct Cuenta {
+    dominio: String,
+    nombre: String,
+}
+
+impl Cuenta {
+    /// `DOMINIO\nombre`, o solo el nombre si no hay dominio.
+    fn completa(&self) -> String {
+        if self.dominio.is_empty() {
+            self.nombre.clone()
+        } else {
+            format!("{}\\{}", self.dominio, self.nombre)
+        }
+    }
+}
+
+/// Resuelve un SID a su cuenta. Devuelve `None` si Windows no lo conoce
+/// (cuenta borrada, o cuenta de dominio/Entra sin conexión con su directorio).
+///
+/// # Safety
+/// `sid` debe apuntar a un SID válido durante la llamada.
+unsafe fn cuenta_de_sid(sid: PSID) -> Option<Cuenta> {
+    // 256 caracteres es el máximo de un nombre de cuenta o de dominio.
+    let mut nombre = [0u16; 257];
+    let mut dominio = [0u16; 257];
+    let mut largo_nombre = nombre.len() as u32;
+    let mut largo_dominio = dominio.len() as u32;
+    let mut uso = SID_NAME_USE::default();
+    // SAFETY: los búferes son locales y sus tamaños se pasan en caracteres;
+    // el llamante garantiza la validez del SID.
+    unsafe {
+        LookupAccountSidW(
+            PCWSTR::null(),
+            sid,
+            Some(PWSTR(nombre.as_mut_ptr())),
+            &raw mut largo_nombre,
+            Some(PWSTR(dominio.as_mut_ptr())),
+            &raw mut largo_dominio,
+            &raw mut uso,
+        )
+        .ok()?;
+    }
+    let recortar = |bufer: &[u16], largo: u32| {
+        String::from_utf16_lossy(&bufer[..(largo as usize).min(bufer.len())])
+    };
+    Some(Cuenta {
+        dominio: recortar(&dominio, largo_dominio),
+        nombre: recortar(&nombre, largo_nombre),
+    })
+}
+
+/// Representación en texto de un SID (`S-1-5-21-…`).
+///
+/// # Safety
+/// `sid` debe apuntar a un SID válido durante la llamada.
+unsafe fn sid_a_texto(sid: PSID) -> String {
+    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+
+    let mut cadena = PWSTR::null();
+    // SAFETY: el llamante garantiza la validez del SID; `cadena` recibe un
+    // puntero reservado con LocalAlloc que se libera al soltar la guarda.
+    unsafe {
+        if ConvertSidToStringSidW(sid, &raw mut cadena).is_err() {
+            return String::new();
+        }
+        let _guarda = MemoriaLocal(cadena.0.cast());
+        texto(cadena)
+    }
+}
+
+/// Pruebas contra el equipo real. No comprueban valores concretos (dependen
+/// de la máquina), sino que cada consulta responde o explica por qué no.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::EstadoAd;
+
+    /// Acepta un resultado correcto o un «no disponible»/«requiere admin».
+    fn responde<T: std::fmt::Debug>(resultado: &Result<T, ErrorSonda>) {
+        if let Err(error) = resultado {
+            assert!(error.es_esperado(), "fallo inesperado: {error:?}");
+        }
+    }
+
+    #[test]
+    fn conversion_a_utf16_termina_en_nulo() {
+        assert_eq!(ancho("ñ"), [0x00F1, 0]);
+        assert_eq!(ancho(""), [0]);
+    }
+
+    #[test]
+    fn union_del_equipo() {
+        let union = union().expect("la unión a AD siempre se puede consultar");
+        assert_ne!(union.ad, EstadoAd::Desconocido);
+        assert!(!union.ad_nombre.is_empty());
+        assert!(union.entra_error.is_none(), "{:?}", union.entra_error);
+        assert!(!union.resumen().is_empty());
+    }
+
+    #[test]
+    fn usuario_actual_con_sid() {
+        let usuario = usuario_actual().expect("usuario actual");
+        assert!(usuario.sid.starts_with("S-1-"), "{usuario:?}");
+        assert!(!usuario.cuenta.is_empty());
+        assert_eq!(usuario.elevado, esta_elevado());
+    }
+
+    #[test]
+    fn hay_al_menos_una_cuenta_local_y_un_administrador() {
+        let usuarios = usuarios_locales().expect("usuarios locales");
+        assert!(!usuarios.is_empty());
+        assert!(usuarios.iter().all(|u| !u.nombre.is_empty()));
+
+        let administradores = administradores().expect("administradores");
+        assert!(!administradores.is_empty());
+        assert!(administradores.iter().all(|m| m.sid.starts_with("S-1-")));
+    }
+
+    #[test]
+    fn sesiones_y_perfiles() {
+        // En un servicio de CI puede no haber sesión interactiva.
+        assert!(sesiones().is_ok());
+        let perfiles = perfiles().expect("perfiles");
+        assert!(perfiles.iter().all(|p| !p.ruta.is_empty()));
+    }
+
+    #[test]
+    fn seguridad_sin_fallos_inesperados() {
+        let sistema = seguridad_sistema().expect("el registro siempre se puede leer");
+        assert!(sistema.uac_activado.is_some());
+        responde(&defender());
+        responde(&antivirus());
+        responde(&firewall());
+        responde(&actualizaciones());
+        // Sin elevación deben responder «requiere administrador», no fallar.
+        responde(&bitlocker());
+        responde(&tpm());
+    }
+}

@@ -2,7 +2,8 @@
 //!
 //! Aquí vive todo lo que no depende de una herramienta concreta: formato de
 //! cifras, cálculo de alertas, sondas y su pool de ejecución, lanzamiento de
-//! procesos externos, codificaciones y carga de configuración.
+//! procesos externos, codificaciones, carga de configuración y consultas al
+//! sistema operativo.
 
 pub mod alerts;
 pub mod config;
@@ -12,4 +13,5 @@ pub mod exec;
 pub mod format;
 pub mod pool;
 pub mod probe;
+pub mod sistema;
 pub mod types;

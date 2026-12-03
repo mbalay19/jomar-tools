@@ -1,0 +1,92 @@
+//! Implementación mínima para sistemas que no son Windows. Existe para que
+//! el proyecto compile y sus tests se ejecuten en cualquier máquina (CI en
+//! Linux incluida); todas las consultas responden «no disponible».
+
+use crate::error::ErrorSonda;
+use crate::types::{
+    Actualizacion, Antivirus, Defender, MiembroGrupo, Perfil, PerfilFirewall, SeguridadSistema,
+    Sesion, Tpm, Union, UsuarioActual, UsuarioLocal, VolumenBitlocker,
+};
+
+fn no_disponible<T>() -> Result<T, ErrorSonda> {
+    Err(ErrorSonda::NoDisponible(
+        "solo disponible en Windows".into(),
+    ))
+}
+
+pub fn esta_elevado() -> bool {
+    false
+}
+
+pub fn relanzar_elevado(_argumentos: &[String]) -> Result<(), ErrorSonda> {
+    no_disponible()
+}
+
+pub fn union() -> Result<Union, ErrorSonda> {
+    no_disponible()
+}
+
+pub fn usuario_actual() -> Result<UsuarioActual, ErrorSonda> {
+    no_disponible()
+}
+
+pub fn sesiones() -> Result<Vec<Sesion>, ErrorSonda> {
+    no_disponible()
+}
+
+pub fn usuarios_locales() -> Result<Vec<UsuarioLocal>, ErrorSonda> {
+    no_disponible()
+}
+
+pub fn administradores() -> Result<Vec<MiembroGrupo>, ErrorSonda> {
+    no_disponible()
+}
+
+pub fn perfiles() -> Result<Vec<Perfil>, ErrorSonda> {
+    no_disponible()
+}
+
+pub fn defender() -> Result<Defender, ErrorSonda> {
+    no_disponible()
+}
+
+pub fn antivirus() -> Result<Vec<Antivirus>, ErrorSonda> {
+    no_disponible()
+}
+
+pub fn firewall() -> Result<Vec<PerfilFirewall>, ErrorSonda> {
+    no_disponible()
+}
+
+pub fn bitlocker() -> Result<Vec<VolumenBitlocker>, ErrorSonda> {
+    no_disponible()
+}
+
+pub fn seguridad_sistema() -> Result<SeguridadSistema, ErrorSonda> {
+    no_disponible()
+}
+
+pub fn tpm() -> Result<Tpm, ErrorSonda> {
+    no_disponible()
+}
+
+pub fn actualizaciones() -> Result<Vec<Actualizacion>, ErrorSonda> {
+    no_disponible()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn todo_responde_no_disponible_sin_fallar() {
+        assert!(!esta_elevado());
+        assert!(union().expect_err("sin Windows").es_esperado());
+        assert!(defender().expect_err("sin Windows").es_esperado());
+        assert!(
+            relanzar_elevado(&[])
+                .expect_err("sin Windows")
+                .es_esperado()
+        );
+    }
+}
