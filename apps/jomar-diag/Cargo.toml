@@ -18,3 +18,6 @@ sysinfo.workspace = true
 
 [dev-dependencies]
 toml.workspace = true
+
+[build-dependencies]
+winresource = "0.1"
