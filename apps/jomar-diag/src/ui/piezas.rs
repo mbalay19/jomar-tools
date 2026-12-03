@@ -1,0 +1,135 @@
+//! Piezas de dibujo reutilizadas por las secciones.
+//!
+//! Los caracteres de dibujo se limitan a los que trae Consolas, la fuente
+//! por defecto de conhost: líneas sencillas, bloques █ ░ ▁…▇, flechas y √.
+//! Nada de braille ni de símbolos como ✓, que en conhost salen como un
+//! recuadro vacío.
+
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Paragraph, Sparkline};
+
+use super::tema;
+
+/// Panel interior: solo una línea superior con el título, para no anidar
+/// marcos dentro del marco del contenido.
+pub fn panel(titulo: &str) -> Block<'static> {
+    Block::new()
+        .borders(Borders::TOP)
+        .border_style(tema::tenue())
+        .title(Span::styled(format!(" {titulo} "), tema::titulo()))
+}
+
+/// Dibuja un panel y devuelve el área interior.
+pub fn dibujar_panel(frame: &mut Frame, area: Rect, titulo: &str) -> Rect {
+    let bloque = panel(titulo);
+    let interior = bloque.inner(area);
+    frame.render_widget(bloque, area);
+    interior
+}
+
+/// Línea «etiqueta ████░░░░  42 %  detalle».
+pub fn medidor(
+    etiqueta: &str,
+    ancho_etiqueta: usize,
+    porcentaje: f64,
+    ancho_barra: usize,
+    detalle: &str,
+) -> Line<'static> {
+    let porcentaje = if porcentaje.is_finite() {
+        porcentaje.clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    let llenas = ((porcentaje / 100.0 * ancho_barra as f64).round() as usize).min(ancho_barra);
+    let color = tema::color_por_uso(porcentaje);
+    Line::from(vec![
+        Span::raw(format!("{etiqueta:<ancho_etiqueta$} ")),
+        Span::styled("█".repeat(llenas), Style::new().fg(color)),
+        Span::styled("░".repeat(ancho_barra - llenas), tema::tenue()),
+        Span::styled(
+            format!(" {porcentaje:>3.0} % "),
+            Style::new().fg(color).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(detalle.to_string(), tema::tenue()),
+    ])
+}
+
+/// Línea «Etiqueta    valor» con la etiqueta atenuada.
+pub fn dato(etiqueta: &str, valor: impl Into<String>) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(format!("{etiqueta:<16} "), tema::tenue()),
+        Span::raw(valor.into()),
+    ])
+}
+
+pub fn texto_tenue(texto: impl Into<String>) -> Line<'static> {
+    Line::from(Span::styled(texto.into(), tema::tenue()))
+}
+
+/// Párrafo con desplazamiento vertical. Acota `desplazamiento` al contenido
+/// real, de modo que la tecla Fin puede pedir «lo máximo» sin más.
+pub fn parrafo_desplazable(
+    frame: &mut Frame,
+    area: Rect,
+    lineas: Vec<Line<'static>>,
+    desplazamiento: &mut usize,
+) {
+    let maximo = lineas.len().saturating_sub(area.height as usize);
+    *desplazamiento = (*desplazamiento).min(maximo);
+    let hay_mas = *desplazamiento < maximo;
+    let desplazado = u16::try_from(*desplazamiento).unwrap_or(u16::MAX);
+    frame.render_widget(Paragraph::new(lineas).scroll((desplazado, 0)), area);
+    if hay_mas && area.width > 2 && area.height > 0 {
+        // Indicador discreto de que queda contenido por debajo.
+        let marca = Rect::new(area.right() - 2, area.bottom() - 1, 1, 1);
+        frame.render_widget(Span::styled("▼", tema::acento()), marca);
+    }
+}
+
+/// Gráfica de historial (0–100) que muestra las muestras más recientes que
+/// quepan en el ancho disponible.
+pub fn historial<'a>(
+    frame: &mut Frame,
+    area: Rect,
+    muestras: impl DoubleEndedIterator<Item = &'a u64> + ExactSizeIterator,
+) {
+    let sobran = muestras.len().saturating_sub(area.width as usize);
+    let datos: Vec<u64> = muestras.skip(sobran).copied().collect();
+    let ultimo = datos.last().copied().unwrap_or(0);
+    let grafica = Sparkline::default()
+        .data(datos)
+        .max(100)
+        .style(Style::new().fg(tema::color_por_uso(ultimo as f64)));
+    frame.render_widget(grafica, area);
+}
+
+/// Mensaje centrado mientras aún no ha llegado la primera instantánea.
+pub fn cargando(frame: &mut Frame, area: Rect) {
+    frame.render_widget(
+        Paragraph::new(texto_tenue("Recogiendo datos…")).centered(),
+        area,
+    );
+}
+
+/// Error de una fuente de datos, mostrado dentro de su panel.
+pub fn error(frame: &mut Frame, area: Rect, motivo: &str) {
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled("No se han podido leer los datos: ", tema::critico()),
+            Span::raw(motivo.to_string()),
+        ]))
+        .wrap(ratatui::widgets::Wrap { trim: true }),
+        area,
+    );
+}
+
+/// Sección cuyos datos todavía no están implementados.
+pub fn no_disponible(frame: &mut Frame, area: Rect) {
+    frame.render_widget(
+        Paragraph::new(texto_tenue("Sección aún no disponible en esta versión.")),
+        area,
+    );
+}

@@ -1,0 +1,408 @@
+//! Dibujado de la interfaz: cabecera fija, menú lateral, contenido y barra
+//! de atajos.
+
+mod piezas;
+mod secciones;
+mod tema;
+
+use chrono::Local;
+use ratatui::Frame;
+use ratatui::buffer::Buffer;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Clear, List, ListItem, ListState, Paragraph};
+
+use crate::app::{App, Foco, Seccion};
+
+const ANCHO_MINIMO: u16 = 80;
+const ALTO_MINIMO: u16 = 20;
+const ANCHO_MENU: u16 = 24;
+
+pub fn dibujar(frame: &mut Frame, app: &mut App) {
+    let area = frame.area();
+    if area.width < ANCHO_MINIMO || area.height < ALTO_MINIMO {
+        let aviso = format!(
+            "Amplía la ventana (mínimo {ANCHO_MINIMO}×{ALTO_MINIMO}, ahora {}×{})",
+            area.width, area.height
+        );
+        frame.render_widget(Paragraph::new(aviso), area);
+        return;
+    }
+
+    let [cabecera, cuerpo, pie] = Layout::vertical([
+        Constraint::Length(3),
+        Constraint::Min(0),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+    let [menu, contenido] =
+        Layout::horizontal([Constraint::Length(ANCHO_MENU), Constraint::Min(0)]).areas(cuerpo);
+
+    dibujar_cabecera(frame, cabecera, app);
+    dibujar_menu(frame, menu, app);
+    dibujar_contenido(frame, contenido, app);
+    dibujar_pie(frame, pie, app);
+
+    if app.ayuda {
+        dibujar_ayuda(frame, area);
+    }
+    if app.confirmacion.is_some() {
+        dibujar_confirmacion(frame, area, app);
+    }
+}
+
+fn dibujar_cabecera(frame: &mut Frame, area: Rect, app: &App) {
+    let bloque = Block::bordered().border_style(tema::tenue());
+    let interior = bloque.inner(area);
+    frame.render_widget(bloque, area);
+
+    let separador = || Span::styled(" │ ", tema::tenue());
+    let insignia = match app.admin {
+        Some(true) => Span::styled(" ADMIN ", tema::marca()),
+        Some(false) => Span::styled("SIN ADMIN", tema::aviso()),
+        None => Span::styled("…", tema::tenue()),
+    };
+    let union = match &app.union {
+        Some(texto) => Span::raw(texto.clone()),
+        None => Span::styled("unión: …", tema::tenue()),
+    };
+    let izquierda = Line::from(vec![
+        Span::styled(
+            format!(" JOMAR-DIAG v{} ", env!("CARGO_PKG_VERSION")),
+            tema::marca(),
+        ),
+        Span::raw(" "),
+        Span::styled(app.equipo.clone(), tema::negrita()),
+        separador(),
+        Span::raw(app.usuario.clone()),
+        separador(),
+        insignia,
+        separador(),
+        union,
+    ]);
+    let hora = Local::now().format("%d/%m/%Y %H:%M:%S ").to_string();
+    let [zona_izquierda, zona_hora] =
+        Layout::horizontal([Constraint::Min(0), Constraint::Length(hora.len() as u16)])
+            .areas(interior);
+    frame.render_widget(Paragraph::new(izquierda), zona_izquierda);
+    frame.render_widget(Paragraph::new(hora), zona_hora);
+}
+
+fn estilo_borde(con_foco: bool) -> ratatui::style::Style {
+    if con_foco {
+        tema::acento()
+    } else {
+        tema::tenue()
+    }
+}
+
+fn dibujar_menu(frame: &mut Frame, area: Rect, app: &App) {
+    let con_foco = app.foco == Foco::Menu;
+    let elementos: Vec<ListItem> = Seccion::TODAS
+        .iter()
+        .enumerate()
+        .map(|(i, s)| ListItem::new(format!("{:>2} {}", i + 1, s.titulo())))
+        .collect();
+    let lista = List::new(elementos)
+        .block(
+            Block::bordered()
+                .border_style(estilo_borde(con_foco))
+                .title(" Secciones "),
+        )
+        .highlight_style(if con_foco {
+            tema::seleccion()
+        } else {
+            tema::seleccion_inactiva()
+        });
+    let mut estado = ListState::default().with_selected(Some(app.seccion.indice()));
+    frame.render_stateful_widget(lista, area, &mut estado);
+}
+
+fn dibujar_contenido(frame: &mut Frame, area: Rect, app: &mut App) {
+    let bloque = Block::bordered()
+        .border_style(estilo_borde(app.foco == Foco::Contenido))
+        .title(Span::styled(
+            format!(" {} ", app.seccion.titulo()),
+            tema::titulo(),
+        ));
+    let interior = bloque.inner(area);
+    frame.render_widget(bloque, area);
+    // Un carácter de margen lateral: el texto pegado al marco se lee peor.
+    let interior = Rect {
+        x: interior.x + 1,
+        width: interior.width.saturating_sub(2),
+        ..interior
+    };
+    // Las seis primeras secciones viven de los datos en vivo: si su hilo no
+    // pudo arrancar, se explica aquí en lugar de dejar «Recogiendo datos…».
+    if app.vivo.is_none()
+        && app.seccion.indice() <= Seccion::Red.indice()
+        && let Some(motivo) = &app.fallo_vivo
+    {
+        piezas::error(frame, interior, motivo);
+        return;
+    }
+    match app.seccion {
+        Seccion::Resumen => secciones::resumen::dibujar(frame, interior, app),
+        Seccion::Cpu => secciones::cpu::dibujar(frame, interior, app),
+        Seccion::Memoria => secciones::memoria::dibujar(frame, interior, app),
+        Seccion::Discos => secciones::discos::dibujar(frame, interior, app),
+        Seccion::Procesos => secciones::procesos::dibujar(frame, interior, app),
+        Seccion::Red => secciones::red::dibujar(frame, interior, app),
+        _ => piezas::no_disponible(frame, interior),
+    }
+}
+
+fn atajos(pares: &[(&str, &str)]) -> Line<'static> {
+    let mut tramos = Vec::with_capacity(pares.len() * 2);
+    for (tecla, accion) in pares {
+        tramos.push(Span::styled(format!(" {tecla}"), tema::titulo()));
+        tramos.push(Span::styled(format!(" {accion} "), tema::tenue()));
+    }
+    Line::from(tramos)
+}
+
+fn dibujar_pie(frame: &mut Frame, area: Rect, app: &App) {
+    if let Some(aviso) = app.aviso() {
+        frame.render_widget(
+            Paragraph::new(Span::styled(format!(" {aviso}"), tema::aviso())),
+            area,
+        );
+        return;
+    }
+    let linea = if app.procesos.editando_filtro {
+        atajos(&[("Enter", "aplicar"), ("Esc", "quitar filtro")])
+    } else if app.foco == Foco::Menu {
+        atajos(&[
+            ("↑↓", "sección"),
+            ("Enter", "entrar"),
+            ("1-9", "saltar"),
+            ("r", "refrescar"),
+            ("e", "exportar"),
+            ("a", "admin"),
+            ("?", "ayuda"),
+            ("q", "salir"),
+        ])
+    } else if app.seccion == Seccion::Procesos {
+        atajos(&[
+            ("↑↓", "mover"),
+            ("/", "filtrar"),
+            ("c m n p", "ordenar"),
+            ("k", "finalizar"),
+            ("Esc", "menú"),
+            ("?", "ayuda"),
+            ("q", "salir"),
+        ])
+    } else {
+        atajos(&[
+            ("↑↓ PgUp PgDn", "desplazar"),
+            ("Esc", "menú"),
+            ("e", "exportar"),
+            ("?", "ayuda"),
+            ("q", "salir"),
+        ])
+    };
+    frame.render_widget(Paragraph::new(linea), area);
+}
+
+/// Rectángulo centrado de tamaño fijo, recortado al área disponible.
+fn centrado(area: Rect, ancho: u16, alto: u16) -> Rect {
+    let ancho = ancho.min(area.width);
+    let alto = alto.min(area.height);
+    Rect {
+        x: area.x + (area.width - ancho) / 2,
+        y: area.y + (area.height - alto) / 2,
+        width: ancho,
+        height: alto,
+    }
+}
+
+fn dibujar_ayuda(frame: &mut Frame, area: Rect) {
+    const ATAJOS: [(&str, &str); 15] = [
+        ("↑ ↓  j k", "Moverse por el menú o desplazar el contenido"),
+        ("Enter  →", "Entrar en el contenido de la sección"),
+        ("Esc  ←", "Volver al menú"),
+        ("1 … 9", "Saltar a una sección"),
+        ("PgUp PgDn", "Desplazar una página"),
+        ("Inicio Fin", "Ir al principio o al final"),
+        ("r", "Refrescar la sección"),
+        ("e", "Exportar el informe"),
+        ("a", "Relanzar como administrador"),
+        ("?", "Mostrar esta ayuda"),
+        ("q", "Salir"),
+        ("", ""),
+        ("/", "Procesos: filtrar por nombre o PID"),
+        (
+            "c m n p",
+            "Procesos: ordenar por CPU, memoria, nombre o PID",
+        ),
+        (
+            "k",
+            "Procesos: finalizar el seleccionado (pide confirmación)",
+        ),
+    ];
+    let lineas: Vec<Line> = ATAJOS
+        .iter()
+        .map(|(tecla, accion)| {
+            Line::from(vec![
+                Span::styled(format!(" {tecla:<11}"), tema::titulo()),
+                Span::raw(format!("{accion} ")),
+            ])
+        })
+        .collect();
+    let zona = centrado(area, 72, lineas.len() as u16 + 2);
+    frame.render_widget(Clear, zona);
+    frame.render_widget(
+        Paragraph::new(lineas).block(
+            Block::bordered()
+                .border_style(tema::acento())
+                .title(" Ayuda ")
+                .title_bottom(Line::from(" Esc para cerrar ").right_aligned()),
+        ),
+        zona,
+    );
+}
+
+fn dibujar_confirmacion(frame: &mut Frame, area: Rect, app: &App) {
+    let Some(confirmacion) = &app.confirmacion else {
+        return;
+    };
+    let lineas = vec![
+        Line::raw(""),
+        Line::from(vec![
+            Span::raw(" ¿Finalizar "),
+            Span::styled(confirmacion.nombre.clone(), tema::negrita()),
+            Span::raw(format!(" (PID {})? ", confirmacion.pid)),
+        ]),
+        Line::raw(" Se perderán los datos que no haya guardado."),
+        Line::raw(""),
+        Line::from(vec![
+            Span::styled(" s", tema::critico()),
+            Span::raw(" sí, finalizar    "),
+            Span::styled("n", tema::titulo()),
+            Span::raw(" no, cancelar"),
+        ]),
+    ];
+    let zona = centrado(area, 64, lineas.len() as u16 + 2);
+    frame.render_widget(Clear, zona);
+    frame.render_widget(
+        Paragraph::new(lineas).block(
+            Block::bordered()
+                .border_style(tema::critico())
+                .title(" Finalizar proceso "),
+        ),
+        zona,
+    );
+}
+
+/// Convierte un búfer de pantalla en texto plano (para `--volcado` y tests).
+pub fn a_texto(buffer: &Buffer) -> String {
+    let area = buffer.area;
+    let mut texto = String::new();
+    for y in area.top()..area.bottom() {
+        let mut fila = String::new();
+        for x in area.left()..area.right() {
+            fila.push_str(buffer[(x, y)].symbol());
+        }
+        texto.push_str(fila.trim_end());
+        texto.push('\n');
+    }
+    texto
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    use super::*;
+    use crate::app::pruebas::app_con_datos;
+    use crate::app::{Confirmacion, Foco};
+
+    fn pintar(app: &mut App, ancho: u16, alto: u16) -> String {
+        let mut terminal =
+            Terminal::new(TestBackend::new(ancho, alto)).expect("terminal de pruebas");
+        terminal
+            .draw(|frame| dibujar(frame, app))
+            .expect("dibujado");
+        a_texto(terminal.backend().buffer())
+    }
+
+    #[test]
+    fn todas_las_secciones_se_dibujan_en_varios_tamanos() {
+        let (mut app, _rx) = app_con_datos();
+        for (ancho, alto) in [(80, 20), (100, 30), (120, 36), (200, 60)] {
+            for foco in [Foco::Menu, Foco::Contenido] {
+                app.foco = foco;
+                for seccion in Seccion::TODAS {
+                    app.seccion = seccion;
+                    let texto = pintar(&mut app, ancho, alto);
+                    assert!(texto.contains("JOMAR-DIAG"), "{seccion:?} {ancho}×{alto}");
+                    assert!(
+                        texto.contains(seccion.titulo()),
+                        "{seccion:?} {ancho}×{alto}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sin_datos_muestra_que_esta_recogiendo() {
+        let (tx, _rx) = mpsc::channel();
+        let mut app = App::new(tx);
+        for seccion in &Seccion::TODAS[..6] {
+            app.seccion = *seccion;
+            assert!(pintar(&mut app, 100, 30).contains("Recogiendo datos"));
+        }
+    }
+
+    #[test]
+    fn ventana_pequena_pide_ampliar_sin_fallar() {
+        let (mut app, _rx) = app_con_datos();
+        pintar(&mut app, 1, 1);
+        for (ancho, alto) in [(40, 10), (79, 30), (120, 19)] {
+            assert!(pintar(&mut app, ancho, alto).contains("Amplía la ventana"));
+        }
+    }
+
+    #[test]
+    fn resumen_muestra_alertas_de_los_datos_en_vivo() {
+        let (mut app, _rx) = app_con_datos();
+        let texto = pintar(&mut app, 120, 36);
+        assert!(texto.contains("Memoria RAM al 94 %"), "{texto}");
+        assert!(texto.contains("Disco C: casi lleno"), "{texto}");
+        assert!(texto.contains("20 días sin reiniciar"), "{texto}");
+    }
+
+    #[test]
+    fn procesos_muestra_tabla_detalle_y_dialogos() {
+        let (mut app, _rx) = app_con_datos();
+        app.seccion = Seccion::Procesos;
+        app.foco = Foco::Contenido;
+        let texto = pintar(&mut app, 120, 36);
+        assert!(texto.contains("chrome.exe"));
+        assert!(texto.contains("añadir-ñ.exe"));
+        assert!(texto.contains("C:\\Program Files\\chrome.exe"));
+
+        app.confirmacion = Some(Confirmacion {
+            pid: 1200,
+            nombre: "chrome.exe".into(),
+        });
+        assert!(pintar(&mut app, 120, 36).contains("¿Finalizar chrome.exe (PID 1200)?"));
+        app.confirmacion = None;
+        app.ayuda = true;
+        assert!(pintar(&mut app, 120, 36).contains("Relanzar como administrador"));
+    }
+
+    #[test]
+    fn fin_no_desborda_el_desplazamiento() {
+        let (mut app, _rx) = app_con_datos();
+        app.seccion = Seccion::Cpu;
+        app.desplazamiento[Seccion::Cpu.indice()] = usize::MAX;
+        pintar(&mut app, 80, 20);
+        assert!(app.desplazamiento[Seccion::Cpu.indice()] < 100);
+    }
+}

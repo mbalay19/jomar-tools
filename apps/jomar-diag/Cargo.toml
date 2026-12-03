@@ -1,0 +1,16 @@
+[package]
+name = "jomar-diag"
+description = "Diagnóstico portable de equipos Windows de Jomar"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+jomar-core.workspace = true
+
+anyhow.workspace = true
+chrono.workspace = true
+clap.workspace = true
+ratatui.workspace = true
+sysinfo.workspace = true

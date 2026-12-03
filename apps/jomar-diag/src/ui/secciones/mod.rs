@@ -1,0 +1,8 @@
+//! Una función `dibujar` por sección del menú.
+
+pub mod cpu;
+pub mod discos;
+pub mod memoria;
+pub mod procesos;
+pub mod red;
+pub mod resumen;
