@@ -6,6 +6,7 @@
 //! ejecutar en cualquier máquina.
 
 pub mod decodificar;
+mod terminal;
 
 #[cfg(not(windows))]
 mod otros;
@@ -14,5 +15,6 @@ mod win;
 
 #[cfg(not(windows))]
 pub use otros::*;
+pub use terminal::{abrir_en_windows_terminal, en_windows_terminal, ruta_windows_terminal};
 #[cfg(windows)]
 pub use win::*;
