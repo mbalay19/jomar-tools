@@ -4,9 +4,10 @@
 
 use crate::error::ErrorSonda;
 use crate::types::{
-    Actualizacion, Antivirus, ConfigRed, Defender, DiscoFisico, Elevacion, FiabilidadDisco,
-    MiembroGrupo, Perfil, PerfilFirewall, Proxy, PuertoEscucha, SeguridadSistema, Sesion, Tpm,
-    UnidadRed, Union, UsuarioActual, UsuarioLocal, VolumenBitlocker, Wifi,
+    Actualizacion, Antivirus, Bateria, ConfigRed, Defender, DiscoFisico, DispositivoConError,
+    Elevacion, FiabilidadDisco, Hardware, Impresora, MemoriaFisica, MiembroGrupo, Perfil,
+    PerfilFirewall, Proxy, PuertoEscucha, SeguridadSistema, Sesion, Tpm, UnidadRed, Union,
+    UsuarioActual, UsuarioLocal, Video, VolumenBitlocker, Wifi,
 };
 
 fn no_disponible<T>() -> Result<T, ErrorSonda> {
@@ -111,6 +112,30 @@ pub fn proxy() -> Result<Proxy, ErrorSonda> {
 }
 
 pub fn puertos_escucha() -> Result<Vec<PuertoEscucha>, ErrorSonda> {
+    no_disponible()
+}
+
+pub fn hardware() -> Result<Hardware, ErrorSonda> {
+    no_disponible()
+}
+
+pub fn memoria_fisica() -> Result<MemoriaFisica, ErrorSonda> {
+    no_disponible()
+}
+
+pub fn video() -> Result<Video, ErrorSonda> {
+    no_disponible()
+}
+
+pub fn baterias() -> Result<Vec<Bateria>, ErrorSonda> {
+    no_disponible()
+}
+
+pub fn impresoras() -> Result<Vec<Impresora>, ErrorSonda> {
+    no_disponible()
+}
+
+pub fn dispositivos_con_error() -> Result<Vec<DispositivoConError>, ErrorSonda> {
     no_disponible()
 }
 

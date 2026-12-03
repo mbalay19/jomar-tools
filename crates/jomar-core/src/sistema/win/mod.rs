@@ -4,6 +4,7 @@
 mod consola;
 mod discos;
 mod elevacion;
+mod hardware;
 mod red;
 mod registro;
 mod seguridad;
@@ -27,6 +28,7 @@ use windows::core::{PCWSTR, PWSTR};
 pub use consola::{IconoConsola, poner_icono_consola};
 pub use discos::{discos_fisicos, fiabilidad_discos};
 pub use elevacion::{elevacion, esta_elevado, relanzar_elevado};
+pub use hardware::{baterias, dispositivos_con_error, hardware, impresoras, memoria_fisica, video};
 pub use red::{config_red, proxy, puertos_escucha, unidades_red, wifi};
 pub use seguridad::{
     actualizaciones, antivirus, bitlocker, defender, firewall, seguridad_sistema, tpm,
@@ -340,6 +342,28 @@ mod tests {
         // Sin elevación deben responder «requiere administrador», no fallar.
         responde(&bitlocker());
         responde(&tpm());
+    }
+
+    #[test]
+    fn hardware_sin_fallos_inesperados() {
+        let hardware = hardware().expect("hardware");
+        assert!(!hardware.equipo.fabricante.is_empty() || !hardware.equipo.modelo.is_empty());
+        assert!(!hardware.procesadores.is_empty());
+        assert!(hardware.procesadores.iter().all(|p| p.hilos >= p.nucleos));
+        let memoria = memoria_fisica().expect("memoria física");
+        assert!(memoria.modulos.iter().all(|m| m.capacidad > 0));
+        let video = video().expect("vídeo");
+        assert!(video.graficas.iter().all(|g| !g.nombre.is_empty()));
+        // Sin batería (sobremesa) la lista sale vacía.
+        let baterias = baterias().expect("baterías");
+        assert!(
+            baterias
+                .iter()
+                .all(|b| b.carga_pct.is_none_or(|c| c <= 100))
+        );
+        impresoras().expect("impresoras");
+        let dispositivos = dispositivos_con_error().expect("dispositivos");
+        assert!(dispositivos.iter().all(|d| d.codigo != 0));
     }
 
     #[test]

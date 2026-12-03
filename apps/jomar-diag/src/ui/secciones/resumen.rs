@@ -156,6 +156,11 @@ pub fn entrada_alertas(app: &App, vivo: &Instantanea) -> EntradaAlertas {
             .map(|d| format!("{} ({})", d.nombre, d.salud.texto()))
             .collect();
     }
+    if let Some(Datos::Dispositivos(dispositivos)) = app.datos(id::DISPOSITIVOS).as_deref() {
+        // Los desactivados a propósito no cuentan como avería.
+        entrada.dispositivos_con_error =
+            Some(dispositivos.iter().filter(|d| d.es_averia()).count());
+    }
     if let Some(Datos::Bitlocker(volumenes)) = app.datos(id::BITLOCKER).as_deref() {
         entrada.bitlocker_apagado = volumenes
             .iter()

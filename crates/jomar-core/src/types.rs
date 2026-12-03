@@ -436,6 +436,176 @@ pub struct FiabilidadDisco {
     pub errores_escritura: Option<u64>,
 }
 
+// ---------------------------------------------------------------------------
+// Hardware
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Equipo {
+    pub fabricante: String,
+    pub modelo: String,
+    pub familia: String,
+    pub sku: String,
+    /// Número de serie del equipo (la etiqueta de servicio).
+    pub serie: String,
+    pub uuid: String,
+    /// «portátil», «sobremesa», «todo en uno»…
+    pub chasis: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bios {
+    pub fabricante: String,
+    pub version: String,
+    /// `AAAA-MM-DD`.
+    pub fecha: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlacaBase {
+    pub fabricante: String,
+    pub modelo: String,
+    pub version: String,
+    pub serie: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Procesador {
+    pub nombre: String,
+    pub nucleos: u32,
+    pub hilos: u32,
+    /// Frecuencia nominal máxima.
+    pub mhz: u32,
+    pub zocalo: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hardware {
+    pub equipo: Equipo,
+    pub bios: Bios,
+    pub placa: PlacaBase,
+    pub procesadores: Vec<Procesador>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModuloRam {
+    /// Ranura de la placa («DIMM 1», «ChannelA-DIMM0»…).
+    pub ranura: String,
+    pub capacidad: u64,
+    pub velocidad_mhz: Option<u32>,
+    /// «DDR4», «DDR5»…
+    pub tipo: String,
+    /// «DIMM», «SODIMM»…
+    pub formato: String,
+    pub fabricante: String,
+    pub referencia: String,
+    pub serie: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoriaFisica {
+    /// Ranuras de la placa, ocupadas o no.
+    pub ranuras: Option<u32>,
+    /// Memoria máxima que admite la placa, en bytes.
+    pub maximo: Option<u64>,
+    pub modulos: Vec<ModuloRam>,
+}
+
+impl MemoriaFisica {
+    pub fn instalada(&self) -> u64 {
+        self.modulos.iter().map(|m| m.capacidad).sum()
+    }
+
+    /// Ranuras libres, si se conoce el total. En muchos portátiles con la
+    /// memoria soldada el dato de la placa no es fiable y sale 0.
+    pub fn ranuras_libres(&self) -> Option<u32> {
+        let ocupadas = u32::try_from(self.modulos.len()).ok()?;
+        self.ranuras.map(|total| total.saturating_sub(ocupadas))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Grafica {
+    pub nombre: String,
+    /// Memoria de vídeo. Windows la informa con 32 bits: a partir de 4 GB
+    /// el valor se queda en el tope.
+    pub memoria: Option<u64>,
+    pub controlador: String,
+    pub controlador_fecha: Option<String>,
+    /// «1920 x 1080 a 60 Hz»; vacía si no tiene pantalla activa.
+    pub resolucion: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Monitor {
+    pub fabricante: String,
+    pub nombre: String,
+    pub serie: String,
+    pub anio: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Video {
+    pub graficas: Vec<Grafica>,
+    pub monitores: Vec<Monitor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bateria {
+    pub nombre: String,
+    pub carga_pct: Option<u32>,
+    /// «cargando», «descargándose», «carga completa»…
+    pub estado: String,
+    /// Capacidad de fábrica.
+    pub diseno_mwh: Option<u64>,
+    /// Capacidad que alcanza hoy con la carga completa.
+    pub plena_mwh: Option<u64>,
+    pub ciclos: Option<u32>,
+    /// Windows ha denegado la lectura de las capacidades o los ciclos.
+    pub detalle_requiere_admin: bool,
+}
+
+impl Bateria {
+    /// Capacidad actual respecto a la de fábrica, en tanto por ciento.
+    pub fn salud_pct(&self) -> Option<u32> {
+        let diseno = self.diseno_mwh.filter(|d| *d > 0)?;
+        let plena = self.plena_mwh?;
+        // Una batería nueva puede medir algo más que su capacidad nominal.
+        u32::try_from((plena.saturating_mul(100) / diseno).min(100)).ok()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Impresora {
+    pub nombre: String,
+    pub predeterminada: bool,
+    pub puerto: String,
+    pub controlador: String,
+    pub en_red: bool,
+    pub compartida: bool,
+    pub sin_conexion: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DispositivoConError {
+    pub nombre: String,
+    /// Clase del dispositivo («Net», «USB», «Display»…).
+    pub clase: String,
+    pub id: String,
+    /// Código de problema del Administrador de dispositivos.
+    pub codigo: u32,
+    pub problema: String,
+}
+
+impl DispositivoConError {
+    /// `false` si alguien lo desactivó a propósito: se lista, pero no es
+    /// una avería.
+    pub fn es_averia(&self) -> bool {
+        // 22 = desactivado por el usuario; 29 = desactivado en el firmware.
+        !matches!(self.codigo, 22 | 29)
+    }
+}
+
 /// Tipo de token del proceso, según `TokenElevationType`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TipoElevacion {
@@ -532,6 +702,63 @@ mod tests {
                 tipo: TipoElevacion::Desconocido
             }
         );
+    }
+
+    #[test]
+    fn memoria_instalada_ranuras_libres_y_salud_de_la_bateria() {
+        const GB: u64 = 1024 * 1024 * 1024;
+        let modulo = |capacidad| ModuloRam {
+            ranura: "DIMM".into(),
+            capacidad,
+            velocidad_mhz: None,
+            tipo: "DDR4".into(),
+            formato: "SODIMM".into(),
+            fabricante: String::new(),
+            referencia: String::new(),
+            serie: String::new(),
+        };
+        let mut memoria = MemoriaFisica {
+            ranuras: Some(4),
+            maximo: None,
+            modulos: vec![modulo(8 * GB), modulo(8 * GB)],
+        };
+        assert_eq!(memoria.instalada(), 16 * GB);
+        assert_eq!(memoria.ranuras_libres(), Some(2));
+        // Dato de placa incoherente (memoria soldada): nunca negativo.
+        memoria.ranuras = Some(1);
+        assert_eq!(memoria.ranuras_libres(), Some(0));
+        memoria.ranuras = None;
+        assert_eq!(memoria.ranuras_libres(), None);
+
+        let bateria = |diseno, plena| Bateria {
+            nombre: "BAT0".into(),
+            carga_pct: Some(80),
+            estado: "cargando".into(),
+            diseno_mwh: diseno,
+            plena_mwh: plena,
+            ciclos: None,
+            detalle_requiere_admin: false,
+        };
+        assert_eq!(bateria(Some(50_000), Some(40_000)).salud_pct(), Some(80));
+        assert_eq!(bateria(Some(50_000), Some(51_000)).salud_pct(), Some(100));
+        assert_eq!(bateria(Some(0), Some(40_000)).salud_pct(), None);
+        assert_eq!(bateria(None, Some(40_000)).salud_pct(), None);
+        assert_eq!(bateria(Some(50_000), None).salud_pct(), None);
+    }
+
+    #[test]
+    fn un_dispositivo_desactivado_a_proposito_no_es_una_averia() {
+        let dispositivo = |codigo| DispositivoConError {
+            nombre: "Adaptador".into(),
+            clase: "Net".into(),
+            id: String::new(),
+            codigo,
+            problema: String::new(),
+        };
+        assert!(!dispositivo(22).es_averia());
+        assert!(!dispositivo(29).es_averia());
+        assert!(dispositivo(28).es_averia());
+        assert!(dispositivo(43).es_averia());
     }
 
     #[test]

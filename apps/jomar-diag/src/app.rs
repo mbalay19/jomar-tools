@@ -619,10 +619,12 @@ pub(crate) mod pruebas {
     use jomar_core::error::ErrorSonda;
     use jomar_core::probe::Probe;
     use jomar_core::types::{
-        Actualizacion, Antivirus, Conexion, ConexionWifi, ConfigRed, Defender, DiscoFisico,
-        EstadoAd, FiabilidadDisco, MiembroGrupo, Perfil, PerfilFirewall, Proxy, PuertoEscucha,
-        SaludDisco, SeguridadSistema, Sesion, TipoEntra, Tpm, UnidadRed, Union, UnionEntra,
-        UsuarioActual, UsuarioLocal, VolumenBitlocker, Wifi,
+        Actualizacion, Antivirus, Bateria, Bios, Conexion, ConexionWifi, ConfigRed, Defender,
+        DiscoFisico, DispositivoConError, Equipo, EstadoAd, FiabilidadDisco, Grafica, Hardware,
+        Impresora, MemoriaFisica, MiembroGrupo, ModuloRam, Monitor, Perfil, PerfilFirewall,
+        PlacaBase, Procesador, Proxy, PuertoEscucha, SaludDisco, SeguridadSistema, Sesion,
+        TipoEntra, Tpm, UnidadRed, Union, UnionEntra, UsuarioActual, UsuarioLocal, Video,
+        VolumenBitlocker, Wifi,
     };
 
     use super::*;
@@ -1045,6 +1047,116 @@ pub(crate) mod pruebas {
                         direcciones: vec!["127.0.0.1".into()],
                         pid: 4321,
                         proceso: String::new(),
+                    },
+                ]),
+            ),
+            fija(
+                id::HARDWARE,
+                Datos::Hardware(Hardware {
+                    equipo: Equipo {
+                        fabricante: "LENOVO".into(),
+                        modelo: "ThinkPad E15 Gen 4".into(),
+                        familia: "ThinkPad E15".into(),
+                        sku: "LENOVO_MT_21E6".into(),
+                        serie: "PF3ABC12".into(),
+                        uuid: "4C4C4544-0042-3510-8054-B7C04F4A3233".into(),
+                        chasis: "portátil".into(),
+                    },
+                    bios: Bios {
+                        fabricante: "LENOVO".into(),
+                        version: "R1SET60W".into(),
+                        fecha: Some("2026-03-14".into()),
+                    },
+                    placa: PlacaBase {
+                        fabricante: "LENOVO".into(),
+                        modelo: "21E6S0A100".into(),
+                        version: String::new(),
+                        serie: "L1HF2A901XY".into(),
+                    },
+                    procesadores: vec![Procesador {
+                        nombre: "12th Gen Intel(R) Core(TM) i5-1235U".into(),
+                        nucleos: 10,
+                        hilos: 12,
+                        mhz: 2500,
+                        zocalo: "U3E1".into(),
+                    }],
+                }),
+            ),
+            fija(
+                id::MEMORIA_FISICA,
+                Datos::MemoriaFisica(MemoriaFisica {
+                    ranuras: Some(2),
+                    maximo: Some(32 * GB),
+                    modulos: vec![ModuloRam {
+                        ranura: "DIMM 1".into(),
+                        capacidad: 8 * GB,
+                        velocidad_mhz: Some(3200),
+                        tipo: "DDR4".into(),
+                        formato: "SODIMM".into(),
+                        fabricante: "Samsung".into(),
+                        referencia: "M471A1G44AB0-CWE".into(),
+                        serie: "1A2B3C4D".into(),
+                    }],
+                }),
+            ),
+            fija(
+                id::VIDEO,
+                Datos::Video(Video {
+                    graficas: vec![Grafica {
+                        nombre: "Intel(R) Iris(R) Xe Graphics".into(),
+                        memoria: Some(GB),
+                        controlador: "31.0.101.5186".into(),
+                        controlador_fecha: Some("2026-01-20".into()),
+                        resolucion: "1920 x 1080 a 60 Hz".into(),
+                    }],
+                    monitores: vec![Monitor {
+                        fabricante: "Dell".into(),
+                        nombre: "DELL U2422H".into(),
+                        serie: "7XK2M93".into(),
+                        anio: Some(2023),
+                    }],
+                }),
+            ),
+            fija(
+                id::BATERIAS,
+                Datos::Baterias(vec![Bateria {
+                    nombre: "5B10W13975".into(),
+                    carga_pct: Some(76),
+                    estado: "descargándose".into(),
+                    diseno_mwh: Some(45_000),
+                    plena_mwh: Some(24_750),
+                    ciclos: Some(612),
+                    detalle_requiere_admin: false,
+                }]),
+            ),
+            fija(
+                id::IMPRESORAS,
+                Datos::Impresoras(vec![Impresora {
+                    nombre: "HP LaserJet Oficina".into(),
+                    predeterminada: true,
+                    puerto: "IP_192.168.1.50".into(),
+                    controlador: "HP Universal Printing PCL 6".into(),
+                    en_red: false,
+                    compartida: false,
+                    sin_conexion: true,
+                }]),
+            ),
+            fija(
+                id::DISPOSITIVOS,
+                Datos::Dispositivos(vec![
+                    DispositivoConError {
+                        nombre: "Controladora de bus serie universal".into(),
+                        clase: "USB".into(),
+                        id: "USB\\VID_0000&PID_0002\\5&1".into(),
+                        codigo: 43,
+                        problema: "detenido porque ha notificado problemas".into(),
+                    },
+                    DispositivoConError {
+                        nombre: "Bluetooth".into(),
+                        clase: "Bluetooth".into(),
+                        id: String::new(),
+                        codigo: 22,
+                        problema: "desactivado".into(),
                     },
                 ]),
             ),

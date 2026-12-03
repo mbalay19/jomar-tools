@@ -197,6 +197,167 @@ pub fn estado_operativo_disco(valor: i64) -> &'static str {
     }
 }
 
+/// Textos con los que los fabricantes dejan sin rellenar un campo del
+/// SMBIOS (número de serie, SKU…).
+const RELLENOS_SMBIOS: [&str; 12] = [
+    "to be filled by o.e.m.",
+    "to be filled by oem",
+    "default string",
+    "system serial number",
+    "system product name",
+    "system manufacturer",
+    "not specified",
+    "not applicable",
+    "not available",
+    "none",
+    "unknown",
+    "o.e.m.",
+];
+
+/// Devuelve el texto de un campo del SMBIOS, o vacío si es uno de los
+/// rellenos de fábrica, solo ceros o solo símbolos.
+pub fn limpiar_smbios(texto: &str) -> String {
+    let limpio = texto.trim();
+    let minusculas = limpio.to_lowercase();
+    let sin_dato = RELLENOS_SMBIOS.contains(&minusculas.as_str())
+        || limpio
+            .chars()
+            .all(|c| matches!(c, '0' | '-' | '.' | ' ' | 'x' | 'X' | 'f' | 'F'));
+    if sin_dato {
+        String::new()
+    } else {
+        limpio.to_owned()
+    }
+}
+
+/// Tipo de equipo según `Win32_SystemEnclosure.ChassisTypes`.
+pub fn tipo_chasis(valor: Option<i64>) -> &'static str {
+    match valor {
+        Some(3..=7 | 15 | 16 | 24) => "sobremesa",
+        Some(8..=10 | 14) => "portátil",
+        Some(11) => "dispositivo de mano",
+        Some(12) => "base de acoplamiento",
+        Some(13) => "todo en uno",
+        Some(17 | 23 | 25 | 28 | 29) => "servidor",
+        Some(30) => "tableta",
+        Some(31 | 32) => "portátil convertible",
+        Some(34..=36) => "mini PC",
+        _ => "tipo desconocido",
+    }
+}
+
+/// Tecnología de un módulo de memoria (`SMBIOSMemoryType`).
+pub fn tipo_memoria(valor: Option<i64>) -> &'static str {
+    match valor {
+        Some(20) => "DDR",
+        Some(21) => "DDR2",
+        Some(24) => "DDR3",
+        Some(26) => "DDR4",
+        Some(27) => "LPDDR",
+        Some(28) => "LPDDR2",
+        Some(29) => "LPDDR3",
+        Some(30) => "LPDDR4",
+        Some(34) => "DDR5",
+        Some(35) => "LPDDR5",
+        _ => "tipo desconocido",
+    }
+}
+
+/// Formato físico de un módulo de memoria (`FormFactor`).
+pub fn formato_memoria(valor: Option<i64>) -> &'static str {
+    match valor {
+        Some(8) => "DIMM",
+        Some(12) => "SODIMM",
+        // Soldada a la placa: es lo habitual en los ultraportátiles.
+        Some(11 | 13) => "soldada",
+        _ => "",
+    }
+}
+
+/// Fabricante de un monitor a partir de su código de tres letras (el
+/// identificador PnP que va en el EDID). Los que no se conocen se dejan
+/// con su código.
+pub fn fabricante_monitor(codigo: &str) -> String {
+    let nombre = match codigo.to_ascii_uppercase().as_str() {
+        "ACI" | "AUS" => "ASUS",
+        "ACR" => "Acer",
+        "AOC" => "AOC",
+        "APP" => "Apple",
+        "AUO" => "AU Optronics",
+        "BNQ" => "BenQ",
+        "BOE" => "BOE",
+        "CMN" => "Innolux",
+        "DEL" => "Dell",
+        "GSM" => "LG",
+        "HPN" | "HWP" => "HP",
+        "IVM" => "Iiyama",
+        "LEN" => "Lenovo",
+        "LGD" => "LG Display",
+        "MSI" => "MSI",
+        "NEC" => "NEC",
+        "PHL" => "Philips",
+        "SAM" => "Samsung",
+        "SDC" => "Samsung Display",
+        "SHP" => "Sharp",
+        "SNY" => "Sony",
+        "VSC" => "ViewSonic",
+        _ => return codigo.to_owned(),
+    };
+    nombre.to_owned()
+}
+
+/// Estado de una batería (`Win32_Battery.BatteryStatus`).
+pub fn estado_bateria(valor: Option<i64>) -> &'static str {
+    match valor {
+        Some(1) => "descargándose",
+        Some(2) => "conectada a la corriente",
+        Some(3) => "carga completa",
+        Some(4) => "carga baja",
+        Some(5) => "carga crítica",
+        Some(6..=9) => "cargando",
+        Some(11) => "parcialmente cargada",
+        _ => "estado desconocido",
+    }
+}
+
+/// Descripción de un código de problema del Administrador de dispositivos
+/// (`ConfigManagerErrorCode`).
+pub fn problema_dispositivo(codigo: u32) -> &'static str {
+    match codigo {
+        1 => "mal configurado",
+        3 => "controlador dañado o memoria insuficiente",
+        10 => "no puede iniciarse",
+        12 => "sin recursos libres suficientes",
+        14 => "necesita reiniciar el equipo",
+        16 => "Windows no identifica todos sus recursos",
+        18 => "hay que reinstalar el controlador",
+        19 => "configuración del registro dañada",
+        21 => "Windows lo está quitando",
+        22 => "desactivado",
+        24 => "no presente o mal instalado",
+        28 => "sin controlador instalado",
+        29 => "desactivado en el firmware",
+        31 => "no funciona correctamente",
+        32 => "controlador desactivado",
+        33 => "Windows no sabe qué recursos necesita",
+        34 => "requiere configuración manual",
+        35 => "el firmware no le asigna recursos",
+        37 => "el controlador no se pudo inicializar",
+        38 => "queda cargada una copia anterior del controlador",
+        39 => "controlador dañado o ausente",
+        40..=42 => "problema de instalación o duplicado",
+        43 => "detenido porque ha notificado problemas",
+        44 => "detenido por una aplicación o servicio",
+        45 => "no conectado",
+        47 => "preparado para extraerlo",
+        48 => "controlador bloqueado por incompatible",
+        49 => "el registro del sistema está lleno",
+        50 | 51 => "esperando a otro dispositivo",
+        52 => "controlador sin firma digital válida",
+        _ => "problema desconocido",
+    }
+}
+
 /// Estado de un adaptador Wi-Fi (`WLAN_INTERFACE_STATE`).
 pub fn estado_wifi(valor: i32) -> &'static str {
     match valor {
@@ -408,6 +569,51 @@ mod tests {
         assert_eq!(fecha_actualizacion("26/11/2026"), "26/11/2026");
         assert_eq!(fecha_actualizacion("20261126"), "20261126");
         assert_eq!(fecha_actualizacion(""), "");
+    }
+
+    #[test]
+    fn los_rellenos_del_smbios_se_descartan() {
+        for relleno in [
+            "To Be Filled By O.E.M.",
+            "Default string",
+            " System Serial Number ",
+            "None",
+            "0",
+            "00000000",
+            "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF",
+            "",
+            "   ",
+        ] {
+            assert_eq!(limpiar_smbios(relleno), "", "{relleno:?}");
+        }
+        assert_eq!(limpiar_smbios(" PF2ABC12 "), "PF2ABC12");
+        assert_eq!(limpiar_smbios("5CD1234XYZ"), "5CD1234XYZ");
+        // Un número de serie puede empezar por ceros o por «F».
+        assert_eq!(limpiar_smbios("00F7"), "00F7");
+        assert_eq!(limpiar_smbios("F0123"), "F0123");
+    }
+
+    #[test]
+    fn textos_de_hardware() {
+        assert_eq!(tipo_chasis(Some(10)), "portátil");
+        assert_eq!(tipo_chasis(Some(3)), "sobremesa");
+        assert_eq!(tipo_chasis(Some(13)), "todo en uno");
+        assert_eq!(tipo_chasis(Some(35)), "mini PC");
+        assert_eq!(tipo_chasis(None), "tipo desconocido");
+        assert_eq!(tipo_memoria(Some(26)), "DDR4");
+        assert_eq!(tipo_memoria(Some(34)), "DDR5");
+        assert_eq!(tipo_memoria(Some(0)), "tipo desconocido");
+        assert_eq!(formato_memoria(Some(12)), "SODIMM");
+        assert_eq!(formato_memoria(Some(0)), "");
+        assert_eq!(fabricante_monitor("SAM"), "Samsung");
+        assert_eq!(fabricante_monitor("gsm"), "LG");
+        assert_eq!(fabricante_monitor("XYZ"), "XYZ");
+        assert_eq!(estado_bateria(Some(2)), "conectada a la corriente");
+        assert_eq!(estado_bateria(Some(1)), "descargándose");
+        assert_eq!(estado_bateria(None), "estado desconocido");
+        assert_eq!(problema_dispositivo(28), "sin controlador instalado");
+        assert_eq!(problema_dispositivo(22), "desactivado");
+        assert_eq!(problema_dispositivo(999), "problema desconocido");
     }
 
     #[test]

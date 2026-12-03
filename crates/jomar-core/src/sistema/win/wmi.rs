@@ -24,6 +24,7 @@ pub const RED: &str = r"ROOT\StandardCimv2";
 pub const BITLOCKER: &str = r"ROOT\CIMV2\Security\MicrosoftVolumeEncryption";
 pub const TPM: &str = r"ROOT\CIMV2\Security\MicrosoftTpm";
 pub const ALMACENAMIENTO: &str = r"ROOT\Microsoft\Windows\Storage";
+pub const WMI: &str = r"ROOT\WMI";
 
 pub type Fila = HashMap<String, Variant>;
 

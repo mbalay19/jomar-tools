@@ -179,6 +179,7 @@ fn dibujar_contenido(frame: &mut Frame, area: Rect, app: &mut App) {
         Seccion::Dominio => secciones::dominio::dibujar(frame, interior, app),
         Seccion::Usuarios => secciones::usuarios::dibujar(frame, interior, app),
         Seccion::Seguridad => secciones::seguridad::dibujar(frame, interior, app),
+        Seccion::Hardware => secciones::hardware::dibujar(frame, interior, app),
         _ => piezas::no_disponible(frame, interior),
     }
 }
@@ -650,6 +651,90 @@ mod tests {
             "No hay unidades de red.",
             "Como administrador no se ven las unidades",
             "Ningún adaptador tiene dirección IP",
+        ] {
+            assert!(texto.contains(esperado), "falta «{esperado}» en:\n{texto}");
+        }
+    }
+
+    #[test]
+    fn hardware_muestra_equipo_memoria_video_bateria_e_impresoras() {
+        let texto = seccion_de_ejemplo(Seccion::Hardware);
+        for esperado in [
+            "ThinkPad E15 Gen 4",
+            "PF3ABC12",
+            "portátil",
+            "LENOVO · R1SET60W · 2026-03-14",
+            "LENOVO · 21E6S0A100",
+            "12th Gen Intel(R) Core(TM) i5-1235U",
+            "10 núcleos · 12 hilos",
+            "8,0 GB en 1 módulo(s) · 2 ranuras, 1 libres · máximo 32,0 GB",
+            "DDR4 · SODIMM · 3200 MHz",
+            "Samsung · M471A1G44AB0-CWE · serie 1A2B3C4D",
+            "Intel(R) Iris(R) Xe Graphics",
+            "1920 x 1080 a 60 Hz",
+            "controlador 31.0.101.5186 · 2026-01-20",
+            "Dell · DELL U2422H",
+            "serie 7XK2M93 · año 2023",
+            "76 %",
+            "55 %",
+            "24750 de 45000 mWh de fábrica",
+            "612",
+            "HP LaserJet Oficina  predeterminada  sin conexión",
+            "puerto IP_192.168.1.50",
+            "detenido porque ha notificado problemas (código 43)",
+            "desactivado (código 22)",
+        ] {
+            assert!(texto.contains(esperado), "falta «{esperado}» en:\n{texto}");
+        }
+        // Solo el dispositivo averiado cuenta para la alerta del resumen.
+        let texto = seccion_de_ejemplo(Seccion::Resumen);
+        assert!(texto.contains("1 dispositivo(s) con error"), "{texto}");
+    }
+
+    #[test]
+    fn hardware_explica_lo_que_no_hay() {
+        use crate::sondas::Datos;
+        use jomar_core::types::{Bateria, MemoriaFisica};
+
+        let sondas = crate::app::pruebas::sondas_de_ejemplo()
+            .into_iter()
+            .map(|sonda| -> crate::sondas::Sonda {
+                let respuesta = match sonda.id() {
+                    id::BATERIAS => Ok(Datos::Baterias(vec![Bateria {
+                        nombre: "BAT0".into(),
+                        carga_pct: None,
+                        estado: "cargando".into(),
+                        diseno_mwh: None,
+                        plena_mwh: None,
+                        ciclos: None,
+                        detalle_requiere_admin: true,
+                    }])),
+                    id::IMPRESORAS => Ok(Datos::Impresoras(Vec::new())),
+                    id::DISPOSITIVOS => Ok(Datos::Dispositivos(Vec::new())),
+                    id::MEMORIA_FISICA => Ok(Datos::MemoriaFisica(MemoriaFisica {
+                        ranuras: None,
+                        maximo: None,
+                        modulos: Vec::new(),
+                    })),
+                    _ => return sonda,
+                };
+                Arc::new(SondaFija {
+                    id: sonda.id(),
+                    respuesta,
+                })
+            })
+            .collect();
+        let (mut app, _rx) = app_con_sondas(sondas);
+        app.lanzar_sondas();
+        assert!(app.esperar_sondas(Duration::from_secs(10)));
+        app.seccion = Seccion::Hardware;
+        let texto = pintar(&mut app, 140, 90);
+        for esperado in [
+            "Windows no informa de los módulos",
+            "carga desconocida",
+            "requiere administrador",
+            "No hay impresoras instaladas.",
+            "√ Ningún dispositivo con problemas.",
         ] {
             assert!(texto.contains(esperado), "falta «{esperado}» en:\n{texto}");
         }

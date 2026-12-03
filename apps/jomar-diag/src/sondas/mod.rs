@@ -9,9 +9,10 @@ use jomar_core::error::ErrorSonda;
 use jomar_core::probe::{Contexto, Probe};
 use jomar_core::sistema;
 use jomar_core::types::{
-    Actualizacion, Antivirus, Conexion, ConfigRed, Defender, DiscoFisico, FiabilidadDisco,
-    MiembroGrupo, Perfil, PerfilFirewall, Proxy, PuertoEscucha, SeguridadSistema, Sesion, Tpm,
-    UnidadRed, Union, UsuarioActual, UsuarioLocal, VolumenBitlocker, Wifi,
+    Actualizacion, Antivirus, Bateria, Conexion, ConfigRed, Defender, DiscoFisico,
+    DispositivoConError, FiabilidadDisco, Hardware, Impresora, MemoriaFisica, MiembroGrupo, Perfil,
+    PerfilFirewall, Proxy, PuertoEscucha, SeguridadSistema, Sesion, Tpm, UnidadRed, Union,
+    UsuarioActual, UsuarioLocal, Video, VolumenBitlocker, Wifi,
 };
 
 use crate::app::Seccion;
@@ -40,6 +41,12 @@ pub mod id {
     pub const UNIDADES_RED: &str = "unidades_red";
     pub const PROXY: &str = "proxy";
     pub const PUERTOS: &str = "puertos";
+    pub const HARDWARE: &str = "hardware";
+    pub const MEMORIA_FISICA: &str = "memoria_fisica";
+    pub const VIDEO: &str = "video";
+    pub const BATERIAS: &str = "baterias";
+    pub const IMPRESORAS: &str = "impresoras";
+    pub const DISPOSITIVOS: &str = "dispositivos";
 }
 
 /// Datos que puede devolver una sonda.
@@ -69,6 +76,12 @@ pub enum Datos {
     UnidadesRed(Vec<UnidadRed>),
     Proxy(Proxy),
     Puertos(Vec<PuertoEscucha>),
+    Hardware(Hardware),
+    MemoriaFisica(MemoriaFisica),
+    Video(Video),
+    Baterias(Vec<Bateria>),
+    Impresoras(Vec<Impresora>),
+    Dispositivos(Vec<DispositivoConError>),
 }
 
 pub type Sonda = Arc<dyn Probe<Datos>>;
@@ -132,6 +145,18 @@ pub fn todas(config: &Config) -> Vec<Sonda> {
         consulta(id::PUERTOS, || {
             sistema::puertos_escucha().map(Datos::Puertos)
         }),
+        consulta(id::DISPOSITIVOS, || {
+            sistema::dispositivos_con_error().map(Datos::Dispositivos)
+        }),
+        consulta(id::HARDWARE, || sistema::hardware().map(Datos::Hardware)),
+        consulta(id::MEMORIA_FISICA, || {
+            sistema::memoria_fisica().map(Datos::MemoriaFisica)
+        }),
+        consulta(id::VIDEO, || sistema::video().map(Datos::Video)),
+        consulta(id::BATERIAS, || sistema::baterias().map(Datos::Baterias)),
+        consulta(id::IMPRESORAS, || {
+            sistema::impresoras().map(Datos::Impresoras)
+        }),
         consulta(id::ACTUALIZACIONES, || {
             sistema::actualizaciones().map(Datos::Actualizaciones)
         }),
@@ -151,6 +176,7 @@ pub fn de_seccion(seccion: Seccion) -> &'static [&'static str] {
             id::FIREWALL,
             id::BITLOCKER,
             id::DISCOS_FISICOS,
+            id::DISPOSITIVOS,
         ],
         Seccion::Discos => &[id::DISCOS_FISICOS, id::FIABILIDAD_DISCOS],
         Seccion::Red => &[
@@ -177,6 +203,14 @@ pub fn de_seccion(seccion: Seccion) -> &'static [&'static str] {
             id::SEGURIDAD_SISTEMA,
             id::TPM,
             id::ACTUALIZACIONES,
+        ],
+        Seccion::Hardware => &[
+            id::HARDWARE,
+            id::MEMORIA_FISICA,
+            id::VIDEO,
+            id::BATERIAS,
+            id::IMPRESORAS,
+            id::DISPOSITIVOS,
         ],
         _ => &[],
     }
