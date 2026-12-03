@@ -3,6 +3,7 @@
 
 mod piezas;
 mod secciones;
+pub mod simbolos;
 mod tema;
 
 use chrono::Local;
@@ -23,18 +24,22 @@ const ANCHO_MENU: u16 = 24;
 pub fn dibujar(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     if area.width < ANCHO_MINIMO || area.height < ALTO_MINIMO {
+        let por = simbolos::actual().por;
         let aviso = format!(
-            "Amplía la ventana (mínimo {ANCHO_MINIMO}×{ALTO_MINIMO}, ahora {}×{})",
+            "Amplía la ventana (mínimo {ANCHO_MINIMO}{por}{ALTO_MINIMO}, ahora {}{por}{})",
             area.width, area.height
         );
         frame.render_widget(Paragraph::new(aviso), area);
         return;
     }
 
+    // Fuera de Windows Terminal, si está instalado, el pie gana una línea
+    // con la invitación a pasarse a él.
+    let alto_pie = if app.ofrecer_wt { 2 } else { 1 };
     let [cabecera, cuerpo, pie] = Layout::vertical([
         Constraint::Length(3),
         Constraint::Min(0),
-        Constraint::Length(1),
+        Constraint::Length(alto_pie),
     ])
     .areas(area);
     let [menu, contenido] =
@@ -70,7 +75,10 @@ fn dibujar_cabecera(frame: &mut Frame, area: Rect, app: &App) {
             _ => Span::styled("unión desconocida", tema::tenue()),
         },
         Estado::Fallida { .. } => Span::styled("unión desconocida", tema::tenue()),
-        Estado::Pendiente | Estado::Ejecutando { .. } => Span::styled("unión: …", tema::tenue()),
+        Estado::Pendiente | Estado::Ejecutando { .. } => Span::styled(
+            format!("unión: {}", simbolos::actual().elipsis),
+            tema::tenue(),
+        ),
     };
     let izquierda = Line::from(vec![
         Span::styled(
@@ -184,7 +192,24 @@ fn atajos(pares: &[(&str, &str)]) -> Line<'static> {
     Line::from(tramos)
 }
 
+/// Invitación fija a reabrir la herramienta en Windows Terminal.
+pub const AVISO_WT: &str = "Pulsa w para abrir en Windows Terminal";
+
 fn dibujar_pie(frame: &mut Frame, area: Rect, app: &App) {
+    let area = if app.ofrecer_wt && area.height > 1 {
+        let [invitacion, resto] =
+            Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(area);
+        frame.render_widget(
+            Paragraph::new(Span::styled(format!(" {AVISO_WT}"), tema::aviso())),
+            invitacion,
+        );
+        resto
+    } else {
+        area
+    };
+    let s = simbolos::actual();
+    let flechas = format!("{}{}", s.arriba, s.abajo);
+    let flechas_y_paginas = format!("{flechas} PgUp PgDn");
     if let Some(aviso) = app.aviso() {
         frame.render_widget(
             Paragraph::new(Span::styled(format!(" {aviso}"), tema::aviso())),
@@ -196,7 +221,7 @@ fn dibujar_pie(frame: &mut Frame, area: Rect, app: &App) {
         atajos(&[("Enter", "aplicar"), ("Esc", "quitar filtro")])
     } else if app.foco == Foco::Menu {
         atajos(&[
-            ("↑↓", "sección"),
+            (&flechas, "sección"),
             ("Enter", "entrar"),
             ("1-9", "saltar"),
             ("r", "refrescar"),
@@ -207,7 +232,7 @@ fn dibujar_pie(frame: &mut Frame, area: Rect, app: &App) {
         ])
     } else if app.seccion == Seccion::Procesos {
         atajos(&[
-            ("↑↓", "mover"),
+            (&flechas, "mover"),
             ("/", "filtrar"),
             ("c m n p", "ordenar"),
             ("k", "finalizar"),
@@ -217,7 +242,7 @@ fn dibujar_pie(frame: &mut Frame, area: Rect, app: &App) {
         ])
     } else {
         atajos(&[
-            ("↑↓ PgUp PgDn", "desplazar"),
+            (&flechas_y_paginas, "desplazar"),
             ("Esc", "menú"),
             ("e", "exportar"),
             ("?", "ayuda"),
@@ -240,16 +265,21 @@ fn centrado(area: Rect, ancho: u16, alto: u16) -> Rect {
 }
 
 fn dibujar_ayuda(frame: &mut Frame, area: Rect) {
-    const ATAJOS: [(&str, &str); 15] = [
-        ("↑ ↓  j k", "Moverse por el menú o desplazar el contenido"),
-        ("Enter  →", "Entrar en el contenido de la sección"),
-        ("Esc  ←", "Volver al menú"),
-        ("1 … 9", "Saltar a una sección"),
+    let s = simbolos::actual();
+    let moverse = format!("{} {}  j k", s.arriba, s.abajo);
+    let entrar = format!("Enter  {}", s.derecha);
+    let volver = format!("Esc  {}", s.izquierda);
+    let atajos: [(&str, &str); 16] = [
+        (&moverse, "Moverse por el menú o desplazar el contenido"),
+        (&entrar, "Entrar en el contenido de la sección"),
+        (&volver, "Volver al menú"),
+        ("1 - 9", "Saltar a una sección"),
         ("PgUp PgDn", "Desplazar una página"),
         ("Inicio Fin", "Ir al principio o al final"),
         ("r", "Refrescar la sección"),
         ("e", "Exportar el informe"),
         ("a", "Relanzar como administrador"),
+        ("w", "Abrir en Windows Terminal (si está instalado)"),
         ("?", "Mostrar esta ayuda"),
         ("q", "Salir"),
         ("", ""),
@@ -263,7 +293,7 @@ fn dibujar_ayuda(frame: &mut Frame, area: Rect) {
             "Procesos: finalizar el seleccionado (pide confirmación)",
         ),
     ];
-    let lineas: Vec<Line> = ATAJOS
+    let lineas: Vec<Line> = atajos
         .iter()
         .map(|(tecla, accion)| {
             Line::from(vec![
@@ -581,6 +611,78 @@ mod tests {
             "{texto}"
         );
         assert!(!texto.contains("error:"), "{texto}");
+    }
+
+    /// Letras del castellano que no están en la página 437 pero sí en
+    /// cualquier fuente de consola (son Latin-1).
+    const MAYUSCULAS_ACENTUADAS: &str = "ÁÍÓÚ";
+
+    #[test]
+    fn con_el_juego_de_conhost_no_se_pinta_nada_fuera_de_la_pagina_437() {
+        simbolos::forzar(&simbolos::CONHOST);
+        let mut vistas = Vec::new();
+        for (mut app, _rx) in [app_de_ejemplo(), app_con_datos()] {
+            app.ofrecer_wt = true;
+            app.procesos.editando_filtro = true;
+            for seccion in Seccion::TODAS {
+                app.seccion = seccion;
+                vistas.push((seccion, pintar(&mut app, 140, 90)));
+            }
+            app.ayuda = true;
+            vistas.push((app.seccion, pintar(&mut app, 140, 90)));
+        }
+        // También los estados sin datos: pendiente, ejecutando y ventana pequeña.
+        let (mut app, _rx) = app_con_sondas(crate::app::pruebas::sondas_de_ejemplo());
+        for seccion in Seccion::TODAS {
+            app.seccion = seccion;
+            vistas.push((seccion, pintar(&mut app, 140, 90)));
+        }
+        vistas.push((app.seccion, pintar(&mut app, 40, 10)));
+        simbolos::forzar(&simbolos::COMPLETO);
+
+        for (seccion, texto) in vistas {
+            for c in texto.chars().filter(|c| *c != '\n') {
+                assert!(
+                    simbolos::cp437::contiene(c) || MAYUSCULAS_ACENTUADAS.contains(c),
+                    "{seccion:?}: «{c}» (U+{:04X}) no está en la página 437\n{texto}",
+                    c as u32
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn la_grafica_de_conhost_no_usa_bloques_parciales() {
+        simbolos::forzar(&simbolos::CONHOST);
+        let (mut app, _rx) = app_con_datos();
+        app.seccion = Seccion::Cpu;
+        app.hist_cpu = (0..=100).step_by(5).collect();
+        let texto = pintar(&mut app, 120, 36);
+        simbolos::forzar(&simbolos::COMPLETO);
+        assert!(texto.contains('█') && texto.contains('▄'), "{texto}");
+        assert!(!texto.contains(['▁', '▂', '▃', '▅', '▆', '▇']), "{texto}");
+    }
+
+    #[test]
+    fn las_barras_son_de_media_altura() {
+        let (mut app, _rx) = app_con_datos();
+        app.seccion = Seccion::Cpu;
+        app.hist_cpu.clear();
+        let texto = pintar(&mut app, 120, 36);
+        // Sin gráfica, el único bloque de la sección es el de las barras.
+        assert!(texto.contains("▄▄▄▄"), "{texto}");
+        assert!(!texto.contains('█') && !texto.contains('░'), "{texto}");
+    }
+
+    #[test]
+    fn el_pie_invita_a_windows_terminal_solo_si_se_ofrece() {
+        let (mut app, _rx) = app_con_datos();
+        assert!(!pintar(&mut app, 120, 36).contains(AVISO_WT));
+        app.ofrecer_wt = true;
+        let texto = pintar(&mut app, 120, 36);
+        assert!(texto.contains(AVISO_WT), "{texto}");
+        // Los atajos siguen visibles en su propia línea.
+        assert!(texto.contains("q salir"), "{texto}");
     }
 
     #[test]

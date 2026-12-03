@@ -6,7 +6,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, Paragraph, Row, Table};
 
 use crate::app::{App, Foco, OrdenProcesos, filtrar_y_ordenar};
-use crate::ui::{piezas, tema};
+use crate::ui::{piezas, simbolos, tema};
 
 pub fn dibujar(frame: &mut Frame, area: Rect, app: &mut App) {
     let Some(vivo) = &app.vivo else {
@@ -32,7 +32,7 @@ pub fn dibujar(frame: &mut Frame, area: Rect, app: &mut App) {
         vec![
             Span::styled("Filtro: ", tema::titulo()),
             Span::raw(vista.filtro.clone()),
-            Span::styled("█", tema::acento()),
+            Span::styled(simbolos::actual().cursor, tema::acento()),
         ]
     } else if vista.filtro.is_empty() {
         vec![Span::styled("Pulsa / para filtrar", tema::tenue())]
@@ -57,7 +57,12 @@ pub fn dibujar(frame: &mut Frame, area: Rect, app: &mut App) {
     // Tabla. La flecha de la cabecera indica la columna y el sentido.
     let cabecera = |texto: &str, orden: OrdenProcesos| {
         if vista.orden == orden {
-            let flecha = if vista.descendente { "▼" } else { "▲" };
+            let s = simbolos::actual();
+            let flecha = if vista.descendente {
+                s.orden_descendente
+            } else {
+                s.orden_ascendente
+            };
             Cell::from(Span::styled(format!("{texto} {flecha}"), tema::titulo()))
         } else {
             Cell::from(Span::styled(texto.to_string(), tema::tenue()))
@@ -80,7 +85,9 @@ pub fn dibujar(frame: &mut Frame, area: Rect, app: &mut App) {
             )),
             Cell::from(format!("{:>9}", format::bytes(p.memoria))),
             Cell::from(Span::styled(
-                p.usuario.clone().unwrap_or_else(|| "—".into()),
+                p.usuario
+                    .clone()
+                    .unwrap_or_else(|| simbolos::actual().raya.into()),
                 tema::tenue(),
             )),
         ])

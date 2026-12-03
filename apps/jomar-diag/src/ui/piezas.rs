@@ -1,9 +1,8 @@
 //! Piezas de dibujo reutilizadas por las secciones.
 //!
-//! Los caracteres de dibujo se limitan a los que trae Consolas, la fuente
-//! por defecto de conhost: líneas sencillas, bloques █ ░ ▁…▇, flechas y √.
-//! Nada de braille ni de símbolos como ✓, que en conhost salen como un
-//! recuadro vacío.
+//! Los marcos usan solo líneas sencillas. Cualquier otro símbolo sale del
+//! juego de [`simbolos`], que se adapta al terminal: escribir aquí un
+//! carácter de dibujo a mano puede acabar como «?» en conhost.
 
 use std::sync::Arc;
 
@@ -15,7 +14,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Sparkline};
 
-use super::tema;
+use super::{simbolos, tema};
 
 /// Panel interior: solo una línea superior con el título, para no anidar
 /// marcos dentro del marco del contenido.
@@ -34,7 +33,9 @@ pub fn dibujar_panel(frame: &mut Frame, area: Rect, titulo: &str) -> Rect {
     interior
 }
 
-/// Línea «etiqueta ████░░░░  42 %  detalle».
+/// Línea «etiqueta ▄▄▄▄▄▄▄▄  42 %  detalle». La barra es de media altura
+/// y su parte vacía va atenuada: así, en una lista de medidores, cada fila
+/// se lee por separado en lugar de fundirse con la de arriba.
 pub fn medidor(
     etiqueta: &str,
     ancho_etiqueta: usize,
@@ -49,10 +50,11 @@ pub fn medidor(
     };
     let llenas = ((porcentaje / 100.0 * ancho_barra as f64).round() as usize).min(ancho_barra);
     let color = tema::color_por_uso(porcentaje);
+    let tramo = simbolos::actual().barra;
     Line::from(vec![
         Span::raw(format!("{etiqueta:<ancho_etiqueta$} ")),
-        Span::styled("█".repeat(llenas), Style::new().fg(color)),
-        Span::styled("░".repeat(ancho_barra - llenas), tema::tenue()),
+        Span::styled(tramo.repeat(llenas), Style::new().fg(color)),
+        Span::styled(tramo.repeat(ancho_barra - llenas), tema::tenue()),
         Span::styled(
             format!(" {porcentaje:>3.0} % "),
             Style::new().fg(color).add_modifier(Modifier::BOLD),
@@ -89,7 +91,10 @@ pub fn parrafo_desplazable(
     if hay_mas && area.width > 2 && area.height > 0 {
         // Indicador discreto de que queda contenido por debajo.
         let marca = Rect::new(area.right() - 2, area.bottom() - 1, 1, 1);
-        frame.render_widget(Span::styled("▼", tema::acento()), marca);
+        frame.render_widget(
+            Span::styled(simbolos::actual().hay_mas, tema::acento()),
+            marca,
+        );
     }
 }
 
@@ -106,6 +111,7 @@ pub fn historial<'a>(
     let grafica = Sparkline::default()
         .data(datos)
         .max(100)
+        .bar_set(simbolos::actual().grafica.clone())
         .style(Style::new().fg(tema::color_por_uso(ultimo as f64)));
     frame.render_widget(grafica, area);
 }
@@ -174,7 +180,10 @@ pub fn sin_datos<D>(estado: &Estado<D>) -> Option<Line<'static>> {
     match estado {
         Estado::Lista { .. } => None,
         Estado::Pendiente => Some(texto_tenue("pendiente")),
-        Estado::Ejecutando { .. } => Some(Line::from(Span::styled("ejecutando…", tema::acento()))),
+        Estado::Ejecutando { .. } => Some(Line::from(Span::styled(
+            format!("ejecutando{}", simbolos::actual().elipsis),
+            tema::acento(),
+        ))),
         // Requerir administrador o no existir en este equipo no es un
         // fallo: se cuenta con naturalidad, sin rojo.
         Estado::Fallida { error, .. } if error.es_esperado() => {
@@ -190,7 +199,11 @@ pub fn sin_datos<D>(estado: &Estado<D>) -> Option<Line<'static>> {
 /// Mensaje centrado mientras aún no ha llegado la primera instantánea.
 pub fn cargando(frame: &mut Frame, area: Rect) {
     frame.render_widget(
-        Paragraph::new(texto_tenue("Recogiendo datos…")).centered(),
+        Paragraph::new(texto_tenue(format!(
+            "Recogiendo datos{}",
+            simbolos::actual().elipsis
+        )))
+        .centered(),
         area,
     );
 }

@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span};
 use crate::app::{App, Seccion};
 use crate::live::Instantanea;
 use crate::sondas::{Datos, id};
-use crate::ui::{piezas, tema};
+use crate::ui::{piezas, simbolos, tema};
 
 /// MAC que devuelve sysinfo para las interfaces sin dirección física
 /// (loopback, túneles).
@@ -36,6 +36,7 @@ pub fn dibujar(frame: &mut Frame, area: Rect, app: &mut App) {
 }
 
 fn lineas_interfaces(vivo: &Instantanea, lineas: &mut Vec<Line<'static>>) {
+    let s = simbolos::actual();
     for i in &vivo.interfaces {
         let mac = if i.mac == MAC_VACIA {
             "sin MAC".to_string()
@@ -54,14 +55,16 @@ fn lineas_interfaces(vivo: &Instantanea, lineas: &mut Vec<Line<'static>>) {
         lineas.push(piezas::dato("  IP", ips));
         lineas.push(Line::from(vec![
             Span::styled(format!("{:<16} ", "  Tráfico"), tema::tenue()),
-            Span::styled("↓ ", tema::correcto()),
+            Span::styled(format!("{} ", s.abajo), tema::correcto()),
             Span::raw(format!("{:<14}", format::velocidad(i.bajada_por_s))),
-            Span::styled("↑ ", tema::aviso()),
+            Span::styled(format!("{} ", s.arriba), tema::aviso()),
             Span::raw(format!("{:<14}", format::velocidad(i.subida_por_s))),
             Span::styled(
                 format!(
-                    "total ↓ {} ↑ {}",
+                    "total {} {} {} {}",
+                    s.abajo,
                     format::bytes(i.total_recibido),
+                    s.arriba,
                     format::bytes(i.total_enviado)
                 ),
                 tema::tenue(),
@@ -78,6 +81,7 @@ fn lineas_interfaces(vivo: &Instantanea, lineas: &mut Vec<Line<'static>>) {
 }
 
 fn lineas_conectividad(estado: &Estado<Datos>, lineas: &mut Vec<Line<'static>>) {
+    let s = simbolos::actual();
     if let Some(linea) = piezas::sin_datos(estado) {
         lineas.push(linea);
         return;
@@ -103,12 +107,12 @@ fn lineas_conectividad(estado: &Estado<Datos>, lineas: &mut Vec<Line<'static>>) 
                     tema::correcto()
                 };
                 (
-                    Span::styled("√ ", tema::correcto()),
+                    Span::styled(format!("{} ", s.bien), tema::correcto()),
                     Span::styled(format!("{ms} ms"), estilo),
                 )
             }
             (None, motivo) => (
-                Span::styled("× ", tema::critico()),
+                Span::styled(format!("{} ", s.mal), tema::critico()),
                 Span::styled(
                     motivo.clone().unwrap_or_else(|| "sin respuesta".into()),
                     tema::critico(),

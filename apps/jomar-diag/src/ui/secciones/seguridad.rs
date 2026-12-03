@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span};
 
 use crate::app::{App, Seccion};
 use crate::sondas::{Datos, id};
-use crate::ui::{piezas, tema};
+use crate::ui::{piezas, simbolos, tema};
 
 /// Actualizaciones que se listan (las más recientes).
 const MAX_ACTUALIZACIONES: usize = 12;
@@ -82,7 +82,7 @@ pub fn dibujar(frame: &mut Frame, area: Rect, app: &mut App) {
 
 fn texto_o_raya(texto: &str) -> Span<'static> {
     if texto.is_empty() {
-        Span::styled("—", tema::tenue())
+        Span::styled(simbolos::actual().raya, tema::tenue())
     } else {
         Span::raw(texto.to_owned())
     }
@@ -141,12 +141,12 @@ fn defender(d: &Defender, lineas: &mut Vec<Line<'static>>) {
             format!(
                 "producto {} · motor {}",
                 if d.version_producto.is_empty() {
-                    "—"
+                    simbolos::actual().raya
                 } else {
                     &d.version_producto
                 },
                 if d.version_motor.is_empty() {
-                    "—"
+                    simbolos::actual().raya
                 } else {
                     &d.version_motor
                 },
@@ -303,7 +303,8 @@ fn actualizaciones(lista: &[Actualizacion], lineas: &mut Vec<Line<'static>>) {
     }
     if lista.len() > MAX_ACTUALIZACIONES {
         lineas.push(piezas::texto_tenue(format!(
-            "… y {} más",
+            "{} y {} más",
+            simbolos::actual().elipsis,
             lista.len() - MAX_ACTUALIZACIONES
         )));
     }

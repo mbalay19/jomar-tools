@@ -163,6 +163,12 @@ pub struct App {
     /// Función que relanza la herramienta elevada. Es un campo para que los
     /// tests puedan sustituirla: la real muestra el aviso de UAC.
     pub(crate) relanzar: fn(&[String]) -> Result<(), ErrorSonda>,
+    /// La herramienta corre en la consola clásica y Windows Terminal está
+    /// instalado: se invita a reabrirla allí, donde se ve mejor.
+    pub ofrecer_wt: bool,
+    /// Función que reabre la herramienta en Windows Terminal; campo por el
+    /// mismo motivo que `relanzar`.
+    pub(crate) abrir_wt: fn(&[String]) -> Result<(), ErrorSonda>,
 }
 
 impl App {
@@ -203,6 +209,8 @@ impl App {
             pool,
             sondas,
             relanzar: sistema::relanzar_elevado,
+            ofrecer_wt: false,
+            abrir_wt: sistema::abrir_en_windows_terminal,
         })
     }
 
@@ -217,6 +225,23 @@ impl App {
         match (self.relanzar)(&argumentos) {
             Ok(()) => self.salir = true,
             Err(error) => self.avisar(format!("No se ha elevado: {error}")),
+        }
+    }
+
+    /// Reabre la herramienta en Windows Terminal y cierra esta instancia.
+    fn abrir_en_windows_terminal(&mut self) {
+        if !self.ofrecer_wt {
+            self.avisar(if sistema::en_windows_terminal() {
+                "Ya se está ejecutando en Windows Terminal"
+            } else {
+                "Windows Terminal no está instalado en este equipo"
+            });
+            return;
+        }
+        let argumentos: Vec<String> = std::env::args().skip(1).collect();
+        match (self.abrir_wt)(&argumentos) {
+            Ok(()) => self.salir = true,
+            Err(error) => self.avisar(format!("No se ha abierto Windows Terminal: {error}")),
         }
     }
 
@@ -263,7 +288,11 @@ impl App {
         if lanzadas == 0 {
             self.avisar("Ya se está actualizando esta sección");
         } else {
-            self.avisar(format!("Actualizando {}…", self.seccion.titulo()));
+            self.avisar(format!(
+                "Actualizando {}{}",
+                self.seccion.titulo(),
+                crate::ui::simbolos::actual().elipsis
+            ));
         }
     }
 
@@ -430,6 +459,7 @@ impl App {
             KeyCode::Char('r') => self.refrescar_seccion(),
             KeyCode::Char('e') => self.avisar("Exportar: aún no disponible en esta versión"),
             KeyCode::Char('a') => self.relanzar_como_admin(),
+            KeyCode::Char('w') => self.abrir_en_windows_terminal(),
             _ => return false,
         }
         true
@@ -1069,6 +1099,37 @@ pub(crate) mod pruebas {
         app.relanzar = |_| panic!("no debe relanzar");
         pulsar(&mut app, KeyCode::Char('a'));
         assert!(!app.salir);
+    }
+
+    #[test]
+    fn la_tecla_w_abre_windows_terminal_y_cierra_esta_instancia() {
+        let (mut app, _rx) = app_con_datos();
+        app.ofrecer_wt = true;
+        app.abrir_wt = |_| Ok(());
+        pulsar(&mut app, KeyCode::Char('w'));
+        assert!(app.salir);
+    }
+
+    #[test]
+    fn si_windows_terminal_no_arranca_la_aplicacion_sigue() {
+        let (mut app, _rx) = app_con_datos();
+        app.ofrecer_wt = true;
+        app.abrir_wt = |_| Err(ErrorSonda::Fallo("acceso denegado".into()));
+        pulsar(&mut app, KeyCode::Char('w'));
+        assert!(!app.salir);
+        assert_eq!(
+            app.aviso(),
+            Some("No se ha abierto Windows Terminal: acceso denegado")
+        );
+    }
+
+    #[test]
+    fn sin_oferta_la_tecla_w_no_lanza_nada() {
+        let (mut app, _rx) = app_con_datos();
+        app.abrir_wt = |_| panic!("no debe lanzar Windows Terminal");
+        pulsar(&mut app, KeyCode::Char('w'));
+        assert!(!app.salir);
+        assert!(app.aviso().is_some());
     }
 
     #[test]

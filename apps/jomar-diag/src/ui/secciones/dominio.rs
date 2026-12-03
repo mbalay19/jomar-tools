@@ -5,7 +5,7 @@ use ratatui::text::{Line, Span};
 
 use crate::app::{App, Seccion};
 use crate::sondas::{Datos, id};
-use crate::ui::{piezas, tema};
+use crate::ui::{piezas, simbolos, tema};
 
 pub fn dibujar(frame: &mut Frame, area: Rect, app: &mut App) {
     let mut lineas = Vec::new();
@@ -25,7 +25,7 @@ pub fn dibujar(frame: &mut Frame, area: Rect, app: &mut App) {
 /// Valor de texto, o «—» atenuado si está vacío.
 fn valor(texto: &str) -> Vec<Span<'static>> {
     if texto.is_empty() {
-        vec![Span::styled("—", tema::tenue())]
+        vec![Span::styled(simbolos::actual().raya, tema::tenue())]
     } else {
         vec![Span::raw(texto.to_owned())]
     }
@@ -69,9 +69,12 @@ fn lineas_union(union: &Union, ancho: u16, lineas: &mut Vec<Line<'static>>) {
         lineas.push(piezas::campo("Estado", vec![motivo]));
         return;
     };
+    let bien = simbolos::actual().bien;
     let estado_entra = match (entra.tipo, union.hibrido()) {
-        (TipoEntra::Unido, true) => Span::styled("√ Unido (híbrido con AD)", tema::correcto()),
-        (TipoEntra::Unido, false) => Span::styled("√ Unido", tema::correcto()),
+        (TipoEntra::Unido, true) => {
+            Span::styled(format!("{bien} Unido (híbrido con AD)"), tema::correcto())
+        }
+        (TipoEntra::Unido, false) => Span::styled(format!("{bien} Unido"), tema::correcto()),
         (TipoEntra::Registrado, _) => Span::styled(
             "Solo hay una cuenta profesional registrada (el equipo no está unido)",
             tema::aviso(),
@@ -95,7 +98,7 @@ fn lineas_union(union: &Union, ancho: u16, lineas: &mut Vec<Line<'static>>) {
 
     lineas.push(piezas::apartado("MDM / Intune", ancho));
     let gestionado = if entra.gestionado_por_mdm() {
-        Span::styled("√ Inscrito en MDM", tema::correcto())
+        Span::styled(format!("{bien} Inscrito en MDM"), tema::correcto())
     } else {
         Span::styled("No inscrito en MDM", tema::aviso())
     };

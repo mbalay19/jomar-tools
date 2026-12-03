@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
+use jomar_core::sistema;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{self, Event};
 use ratatui::{DefaultTerminal, Terminal};
@@ -49,12 +50,15 @@ fn preparar() -> Result<(App, Receiver<Mensaje>)> {
     let mut app = App::new(
         peticiones,
         sondas::todas(&configuracion),
-        jomar_core::sistema::esta_elevado(),
+        sistema::esta_elevado(),
     )
     .context("no se pudo crear el pool de sondas")?;
     if let Some(aviso) = aviso {
         app.avisar(aviso);
     }
+    app.ofrecer_wt = cfg!(windows)
+        && !sistema::en_windows_terminal()
+        && sistema::ruta_windows_terminal().is_some();
     app.lanzar_sondas();
     Ok((app, mensajes))
 }

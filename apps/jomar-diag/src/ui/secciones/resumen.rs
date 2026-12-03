@@ -8,7 +8,7 @@ use ratatui::widgets::Paragraph;
 use crate::app::{App, OrdenProcesos, filtrar_y_ordenar};
 use crate::live::Instantanea;
 use crate::sondas::{Datos, id};
-use crate::ui::{piezas, tema};
+use crate::ui::{piezas, simbolos, tema};
 
 const ANCHO_ETIQUETA: usize = 6;
 
@@ -176,16 +176,22 @@ fn entrada_en_vivo(app: &App, vivo: &Instantanea) -> EntradaAlertas {
 fn lineas_alertas(app: &App, vivo: &Instantanea) -> Vec<Line<'static>> {
     let alertas = alerts::evaluar(&entrada_alertas(app, vivo));
     if alertas.is_empty() {
-        return vec![Line::from(Span::styled("√ Sin alertas", tema::correcto()))];
+        return vec![Line::from(Span::styled(
+            format!("{} Sin alertas", simbolos::actual().bien),
+            tema::correcto(),
+        ))];
     }
     alertas
         .into_iter()
         .map(|a| {
             let (marca, estilo) = match a.gravedad {
-                Gravedad::Critica => ("‼ ", tema::critico()),
-                Gravedad::Aviso => ("! ", tema::aviso()),
+                Gravedad::Critica => (simbolos::actual().alerta_critica, tema::critico()),
+                Gravedad::Aviso => (simbolos::actual().alerta_aviso, tema::aviso()),
             };
-            Line::from(vec![Span::styled(marca, estilo), Span::raw(a.texto)])
+            Line::from(vec![
+                Span::styled(format!("{marca} "), estilo),
+                Span::raw(a.texto),
+            ])
         })
         .collect()
 }
