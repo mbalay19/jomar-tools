@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use chrono::{DateTime, Local, SecondsFormat};
 use jomar_core::alerts::{Alerta, Gravedad};
 use jomar_core::error::ErrorSonda;
+use jomar_core::escaner::{Dispositivo, Escaneo};
 use jomar_core::format;
 use jomar_core::informe::{self as base, EstadoSonda, Fichero};
 use jomar_core::pool::Estado;
@@ -78,6 +79,10 @@ pub struct Informe {
     pub en_vivo: Option<Value>,
     /// Una entrada por sonda, con su identificador como clave.
     pub sondas: BTreeMap<String, SondaInforme>,
+    /// Inventario de la red local, si se ha escaneado en esta sesión (o
+    /// con `--escanear-red`). El escaneo nunca es automático.
+    #[serde(default)]
+    pub escaneo_red: Option<Escaneo>,
 }
 
 impl Informe {
@@ -211,6 +216,7 @@ pub fn construir(app: &App, ahora: DateTime<Local>) -> Informe {
             .as_ref()
             .and_then(|vivo| serde_json::to_value(vivo).ok()),
         sondas: entradas,
+        escaneo_red: app.escaner.resultado.clone(),
     }
 }
 
@@ -432,6 +438,171 @@ fn procesos(vivo: &Instantanea, lineas: &mut Vec<String>) {
     tabla_procesos(vivo, OrdenProcesos::Cpu, lineas);
 }
 
+fn informe_escaneo(app: &App) -> Option<&Escaneo> {
+    app.escaner.resultado.as_ref()
+}
+
+/// Lo que merece una línea propia de un dispositivo: datos de impresora,
+/// carpetas compartidas, SMB 1 y conflictos.
+fn detalle_de_dispositivo(d: &Dispositivo) -> Vec<String> {
+    let mut detalle = Vec::new();
+    if let Some(i) = &d.impresora {
+        let modelo = [i.modelo.as_str(), i.descripcion.as_str()]
+            .into_iter()
+            .find(|t| !t.is_empty())
+            .unwrap_or("modelo desconocido");
+        let serie = if i.serie.is_empty() {
+            String::new()
+        } else {
+            format!(", serie {}", i.serie)
+        };
+        detalle.push(format!(
+            "impresora {modelo}{serie} (datos por {})",
+            i.origen
+        ));
+        for consumible in &i.consumibles {
+            detalle.push(match consumible.nivel_pct {
+                Some(nivel) => format!("  {}: {nivel} %", consumible.descripcion),
+                None => format!("  {}: nivel no informado", consumible.descripcion),
+            });
+        }
+    }
+    if let Some(compartidos) = &d.compartidos {
+        detalle.push(if !compartidos.acceso {
+            "carpetas compartidas: sin acceso".to_owned()
+        } else if compartidos.recursos.is_empty() {
+            "carpetas compartidas: ninguna visible".to_owned()
+        } else {
+            format!(
+                "carpetas compartidas: {}",
+                compartidos
+                    .recursos
+                    .iter()
+                    .map(|r| if r.comentario.is_empty() {
+                        r.nombre.clone()
+                    } else {
+                        format!("{} ({})", r.nombre, r.comentario)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        });
+    }
+    match d.smb1 {
+        Some(true) => detalle.push("SMB 1 activado (protocolo obsoleto e inseguro)".to_owned()),
+        Some(false) => detalle.push("SMB 1 desactivado".to_owned()),
+        None => {}
+    }
+    if let Some(conocido) = d.conocido.as_ref().filter(|c| !c.ubicacion.is_empty()) {
+        detalle.push(format!("ubicación: {}", conocido.ubicacion));
+    }
+    if d.macs_vistas.len() > 1 {
+        detalle.push(format!(
+            "ha respondido con varias MAC: {}",
+            d.macs_vistas.join(", ")
+        ));
+    }
+    detalle
+}
+
+/// Sección del escáner: resumen, alertas, tabla de dispositivos y el
+/// detalle de los que lo tienen.
+fn escaner(escaneo: Option<&Escaneo>, lineas: &mut Vec<String>) {
+    let Some(e) = escaneo else {
+        lineas.push(
+            "No se ha escaneado la red. El escaneo no es automático: se lanza desde la sección \
+             «Escáner de red» o con --escanear-red."
+                .to_owned(),
+        );
+        return;
+    };
+    let mut alcance = format!(
+        "{} ({} direcciones) en {} s",
+        e.subredes.join(", "),
+        e.direcciones,
+        format::decimal(e.duracion_ms as f64 / 1000.0, 1)
+    );
+    if e.profundo {
+        alcance.push_str(", modo a fondo");
+    }
+    lineas.push(ficha("Redes escaneadas", alcance));
+    if e.cancelado {
+        lineas.push(
+            "NOTA: el escaneo se canceló antes de terminar; el inventario puede estar incompleto."
+                .to_owned(),
+        );
+    }
+    let tipos: Vec<String> = e
+        .por_tipo()
+        .into_iter()
+        .map(|(tipo, cuantos)| format!("{cuantos} {}", tipo.texto()))
+        .collect();
+    lineas.push(ficha(
+        "Dispositivos",
+        format!("{}: {}", e.dispositivos.len(), tipos.join(", ")),
+    ));
+    lineas.push(String::new());
+    if e.alertas.is_empty() {
+        lineas.push("Sin alertas en la red.".to_owned());
+    }
+    for alerta in &e.alertas {
+        let etiqueta = match alerta.gravedad {
+            Gravedad::Critica => "[CRÍTICA]",
+            Gravedad::Aviso => "[AVISO]",
+        };
+        lineas.push(format!("{etiqueta:<10}{}", alerta.texto));
+    }
+    lineas.push(String::new());
+    lineas.push(format!(
+        "{:<16}{:<19}{:<24}{:<26}{:<30}{:>5}  {}",
+        "IP", "MAC", "Tipo", "Nombre", "Fabricante", "ms", "Puertos"
+    ));
+    let corto = |texto: &str, ancho: usize| texto.chars().take(ancho).collect::<String>();
+    for d in &e.dispositivos {
+        let mut nombre = d.nombre().unwrap_or("-").to_owned();
+        if d.es_este_equipo {
+            nombre.push_str(" (este equipo)");
+        }
+        let fabricante = match (&d.fabricante, d.mac_aleatoria) {
+            (Some(fabricante), _) => fabricante.as_str(),
+            (None, true) => "MAC aleatoria",
+            (None, false) => "-",
+        };
+        let puertos = if d.puertos.is_empty() {
+            "-".to_owned()
+        } else {
+            d.puertos
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        lineas.push(format!(
+            "{:<16}{:<19}{:<24}{:<26}{:<30}{:>5}  {puertos}",
+            d.ip.to_string(),
+            d.mac.as_deref().unwrap_or("-"),
+            d.tipo.texto(),
+            corto(&nombre, 25),
+            corto(fabricante, 29),
+            d.latencia_ms.map_or("-".to_owned(), |ms| ms.to_string()),
+        ));
+    }
+    let con_detalle: Vec<(&Dispositivo, Vec<String>)> = e
+        .dispositivos
+        .iter()
+        .map(|d| (d, detalle_de_dispositivo(d)))
+        .filter(|(_, detalle)| !detalle.is_empty())
+        .collect();
+    if !con_detalle.is_empty() {
+        lineas.push(String::new());
+        lineas.push("Detalle:".to_owned());
+        for (d, detalle) in con_detalle {
+            lineas.push(d.etiqueta());
+            lineas.extend(detalle.into_iter().map(|linea| format!("  {linea}")));
+        }
+    }
+}
+
 /// Sondas de la sección que Windows no ha dejado leer sin elevación.
 fn sin_permiso(app: &App, seccion: Seccion) -> Vec<&'static str> {
     // El resumen repite sondas de otras secciones: la nota va en la suya.
@@ -480,6 +651,11 @@ fn seccion(app: &mut App, seccion: Seccion, lineas: &mut Vec<String>) {
         Seccion::Procesos => Some(procesos),
         _ => None,
     };
+    if seccion == Seccion::Escaner {
+        escaner(informe_escaneo(app), lineas);
+        lineas.push(String::new());
+        return;
+    }
     match (en_vivo, app.vivo.clone()) {
         (Some(escribir), Some(vivo)) => escribir(&vivo, lineas),
         (Some(_), None) => lineas.push("No se han podido leer los datos en vivo.".to_owned()),
@@ -531,7 +707,7 @@ pub fn texto(app: &mut App, informe: &Informe, ahora: DateTime<Local>) -> String
     cabecera(informe, ahora, &mut lineas);
     alertas(informe, &mut lineas);
     for s in Seccion::TODAS {
-        if s != Seccion::Exportar && s != Seccion::Escaner {
+        if s != Seccion::Exportar {
             seccion(app, s, &mut lineas);
         }
     }
@@ -770,6 +946,8 @@ mod tests {
             "4. DISCOS\n",
             "5. PROCESOS\n",
             "6. RED\n",
+            "7. ESCÁNER DE RED\n",
+            "No se ha escaneado la red.",
             "8. DOMINIO / ENTRA ID\n",
             "9. USUARIOS\n",
             "10. SEGURIDAD\n",
@@ -861,6 +1039,98 @@ mod tests {
         assert_eq!(app.desplazamiento[Seccion::Software.indice()], 7);
         assert_eq!(app.software.filtro, "número 00");
         assert!(app.software.editando_filtro);
+    }
+
+    #[test]
+    fn sin_escaneo_el_json_lo_dice_con_un_nulo() {
+        let app = app_con(Vec::new());
+        let informe = construir(&app, fecha());
+        assert_eq!(informe.escaneo_red, None);
+        let json = serde_json::to_value(&informe).expect("serializar");
+        assert!(json.get("escaneo_red").is_some_and(Value::is_null));
+        // Un informe de antes del escáner (sin la clave) sigue leyéndose.
+        let mut antiguo = json;
+        antiguo
+            .as_object_mut()
+            .expect("objeto")
+            .remove("escaneo_red");
+        let leido: Informe = serde_json::from_value(antiguo).expect("compatible");
+        assert_eq!(leido.escaneo_red, None);
+        assert_eq!(leido.schema_version, 1);
+    }
+
+    #[test]
+    fn el_escaneo_de_la_sesion_va_en_el_json_y_en_el_texto() {
+        let (mut app, _rx) = crate::app::pruebas::app_escaneada();
+        let informe = construir(&app, fecha());
+        let json = serde_json::to_value(&informe).expect("serializar");
+        let escaneo = &json["escaneo_red"];
+        // Sigue siendo la versión 1 del esquema: solo se añade.
+        assert_eq!(json["schema_version"], 1);
+        assert_eq!(escaneo["subredes"], serde_json::json!(["192.168.1.0/24"]));
+        assert_eq!(escaneo["direcciones"], 254);
+        assert_eq!(escaneo["cancelado"], false);
+        assert_eq!(escaneo["profundo"], false);
+        let dispositivos = escaneo["dispositivos"].as_array().expect("dispositivos");
+        assert_eq!(dispositivos.len(), 5);
+        let impresora = &dispositivos[4];
+        assert_eq!(impresora["ip"], "192.168.1.50");
+        assert_eq!(impresora["mac"], "00:80:77:00:00:32");
+        assert_eq!(impresora["tipo"], "Impresora");
+        assert_eq!(impresora["puertos"], serde_json::json!([80, 631, 9100]));
+        assert_eq!(impresora["impresora"]["origen"], "SNMP");
+        assert_eq!(impresora["impresora"]["consumibles"][0]["nivel_pct"], 7);
+        let pc = &dispositivos[1];
+        assert_eq!(pc["nombre_netbios"], "PUESTO-07");
+        assert_eq!(pc["smb1"], true);
+        assert_eq!(pc["compartidos"]["recursos"][0]["nombre"], "Datos");
+        assert_eq!(dispositivos[2]["mac_aleatoria"], true);
+        assert_eq!(dispositivos[3]["es_este_equipo"], true);
+        assert_eq!(dispositivos[0]["es_puerta_enlace"], true);
+        assert!(escaneo["alertas"].as_array().is_some_and(|a| a.len() == 4));
+        assert_eq!(escaneo["alertas"][0]["gravedad"], "critica");
+        // Ida y vuelta completa.
+        let leido: Informe =
+            serde_json::from_str(&serde_json::to_string(&informe).expect("texto")).expect("leer");
+        assert_eq!(leido, informe);
+
+        let texto = texto(&mut app, &informe, fecha());
+        for esperado in [
+            "7. ESCÁNER DE RED\n=================",
+            "Redes escaneadas   192.168.1.0/24 (254 direcciones) en ",
+            "Dispositivos       5: 1 router o equipo de red, 1 PC Windows, 1 impresora",
+            "[CRÍTICA] SMB 1 activado (protocolo obsoleto e inseguro) en: 192.168.1.20 (PUESTO-07)",
+            "[AVISO]   Impresora 192.168.1.50 (Etiquetas): Tóner negro al 7 %",
+            "192.168.1.1     00:00:0C:00:00:01  router o equipo de red  router.lan",
+            "192.168.1.30    DA:A1:19:00:00:1E  móvil o tableta         -                         MAC aleatoria",
+            "135 139 445 3389",
+            "- (este equipo)",
+            "Detalle:\n192.168.1.20 (PUESTO-07)\n  carpetas compartidas: Datos (Carpeta común)\n  SMB 1 activado",
+            "192.168.1.50 (Etiquetas)\n  impresora Brother HL-L2350DW, serie E78098K1N123456 (datos por SNMP)\n    Tóner negro: 7 %\n    Tambor: 64 %",
+        ] {
+            assert!(texto.contains(esperado), "falta «{esperado}» en:\n{texto}");
+        }
+        assert!(!texto.contains("No se ha escaneado la red"), "{texto}");
+        // Las secciones siguientes conservan su sitio.
+        assert!(texto.contains("8. DOMINIO / ENTRA ID\n"), "{texto}");
+    }
+
+    #[test]
+    fn un_escaneo_cancelado_se_advierte_en_el_texto() {
+        let (mut app, _rx) = crate::app::pruebas::app_escaneada();
+        if let Some(escaneo) = &mut app.escaner.resultado {
+            escaneo.cancelado = true;
+            escaneo.profundo = true;
+            escaneo.alertas.clear();
+        }
+        let informe = construir(&app, fecha());
+        let texto = texto(&mut app, &informe, fecha());
+        assert!(texto.contains(", modo a fondo"), "{texto}");
+        assert!(
+            texto.contains("NOTA: el escaneo se canceló antes de terminar"),
+            "{texto}"
+        );
+        assert!(texto.contains("Sin alertas en la red."), "{texto}");
     }
 
     #[test]

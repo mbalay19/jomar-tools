@@ -242,6 +242,9 @@ fn informe_sin_interfaz(args: &cli::Args) -> Result<u8> {
         }
     }
     let completas = app.esperar_sondas(LIMITE_SONDAS);
+    if args.escanear_red {
+        escanear_red(&mut app);
+    }
 
     let ahora = Local::now();
     let informe = informe::construir(&app, ahora);
@@ -255,6 +258,58 @@ fn informe_sin_interfaz(args: &cli::Args) -> Result<u8> {
     let escrito = jomar_core::informe::escribir(&app.destinos, &base, &ficheros)?;
     imprimir_resultado(&escrito, &informe, completas);
     Ok(codigo_de_salida(&informe))
+}
+
+/// Escanea la red local para incluirla en el informe (`--escanear-red`).
+/// Pedirlo en la línea de órdenes es la confirmación; lo que no se hace
+/// sin más es pasar del límite de direcciones, porque aquí no hay a quién
+/// preguntar una segunda vez.
+fn escanear_red(app: &mut App) {
+    let Some(datos) = app.datos(sondas::id::CONFIG_RED) else {
+        eprintln!("Aviso: no se ha escaneado la red: no se conoce su configuración.");
+        return;
+    };
+    let sondas::Datos::ConfigRed(adaptadores) = datos.as_ref() else {
+        return;
+    };
+    let opciones = app.opciones_escaner.clone();
+    let plan = app.escaner.plan(adaptadores, &opciones);
+    if plan.vacio() || plan.inabarcable() {
+        eprintln!("Aviso: no se ha escaneado la red: no hay ninguna red local que escanear.");
+        return;
+    }
+    if plan.supera(opciones.limite_direcciones) {
+        eprintln!(
+            "Aviso: no se ha escaneado la red: son {} direcciones, más del límite de {}. \
+             Para escanearla, sube «limite_direcciones» en la sección [escaner] de {}.",
+            plan.total,
+            opciones.limite_direcciones,
+            config::NOMBRE_FICHERO
+        );
+        return;
+    }
+    let subredes: Vec<String> = plan.subredes.iter().map(ToString::to_string).collect();
+    eprintln!(
+        "Escaneando la red {} ({} direcciones)…",
+        subredes.join(", "),
+        plan.total
+    );
+    let red: std::sync::Arc<dyn jomar_core::escaner::motor::Red> =
+        std::sync::Arc::new(jomar_core::escaner::motor::RedReal);
+    let escaneo = jomar_core::escaner::motor::escanear(
+        &red,
+        &plan,
+        &opciones,
+        false,
+        &std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        &mut |_| {},
+    );
+    eprintln!(
+        "Encontrados {} dispositivos en {} ms.",
+        escaneo.dispositivos.len(),
+        escaneo.duracion_ms
+    );
+    app.escaner.resultado = Some(escaneo);
 }
 
 fn imprimir_resultado(escrito: &Escrito, informe: &Informe, completas: bool) {

@@ -20,7 +20,11 @@ Sin opciones se abre la interfaz interactiva.
 Con --report el informe se guarda en la carpeta «informes» junto al
 ejecutable (o en el directorio actual si ahí no se puede escribir) y el
 código de salida es 0 si todo fue bien, 1 si el informe se escribió pero
-alguna sonda falló y 2 si no se pudo escribir.";
+alguna sonda falló y 2 si no se pudo escribir.
+
+El informe no escanea la red salvo que se pida con --escanear-red. Ese
+escaneo es de solo lectura y solo debe hacerse en redes propias o en las
+que se tenga autorización.";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -48,6 +52,11 @@ pub struct Args {
     #[arg(long = "solo-txt", requires = "report")]
     pub solo_txt: bool,
 
+    /// Escanea además la red local y la incluye en el informe; solo en
+    /// redes propias o autorizadas (con --report)
+    #[arg(long = "escanear-red", requires = "report")]
+    pub escanear_red: bool,
+
     /// Fichero donde anotar el registro de diagnóstico de la propia
     /// herramienta (equivale a la variable JOMAR_DIAG_LOG).
     #[arg(long, hide = true, value_name = "FICHERO")]
@@ -67,7 +76,7 @@ pub struct Args {
 pub const SALIDA_USO_INCORRECTO: u8 = 2;
 
 /// Resumen de uso que acompaña a los errores.
-const USO: &str = "Uso: jomar-diag [--report [--out <DIR>] [--solo-json | --solo-txt]]\n\
+const USO: &str = "Uso: jomar-diag [--report [--out <DIR>] [--solo-json | --solo-txt] [--escanear-red]]\n\
                    Para ver todas las opciones: jomar-diag --help";
 
 /// Resultado de leer la línea de órdenes.
@@ -175,6 +184,11 @@ mod tests {
         let args =
             Args::try_parse_from(["jomar-diag", "--report", "--solo-txt"]).expect("solo texto");
         assert!(args.solo_txt && !args.solo_json);
+        // El escaneo de red solo se hace si se pide.
+        assert!(!args.escanear_red);
+        let args = Args::try_parse_from(["jomar-diag", "--report", "--escanear-red"])
+            .expect("con escaneo");
+        assert!(args.report && args.escanear_red);
     }
 
     #[test]
@@ -188,6 +202,7 @@ mod tests {
             vec!["jomar-diag", "--out", "x"],
             vec!["jomar-diag", "--solo-json"],
             vec!["jomar-diag", "--solo-txt"],
+            vec!["jomar-diag", "--escanear-red"],
         ] {
             assert!(Args::try_parse_from(&suelta).is_err(), "{suelta:?}");
         }
@@ -298,6 +313,8 @@ mod tests {
             "--out <DIR>",
             "--solo-json",
             "--solo-txt",
+            "--escanear-red",
+            "solo debe hacerse en redes propias",
             "código de salida es 0",
         ] {
             assert!(ayuda.contains(esperado), "falta «{esperado}» en:\n{ayuda}");

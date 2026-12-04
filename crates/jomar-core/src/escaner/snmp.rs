@@ -50,7 +50,7 @@ pub enum Valor {
     Entero(i64),
     Texto(Vec<u8>),
     Identificador(Vec<u32>),
-    /// El agente no tiene ese objeto, o se acabó la tabla.
+    /// El dispositivo no tiene ese objeto, o se acabó la tabla.
     Ausente,
 }
 
@@ -220,7 +220,7 @@ fn leer_identificador(contenido: &[u8]) -> Option<Vec<u32>> {
 }
 
 /// Interpreta una respuesta. `None` si no es una respuesta válida a la
-/// consulta `numero`. Un error del agente (objeto inexistente en SNMP v1)
+/// consulta `numero`. Un error del dispositivo (objeto inexistente en SNMP v1)
 /// da una lista vacía.
 pub fn respuesta(datos: &[u8], numero: i32) -> Option<Vec<(Vec<u32>, Valor)>> {
     let mut mensaje = Lector {
@@ -273,7 +273,7 @@ pub fn nivel_pct(nivel: i64, capacidad: i64) -> Option<u8> {
         .then(|| (nivel.saturating_mul(100) / capacidad).clamp(0, 100) as u8)
 }
 
-/// Conversación con el agente SNMP de un equipo.
+/// Conversación con el servicio SNMP de un equipo.
 struct Cliente {
     zocalo: UdpSocket,
     comunidad: String,
@@ -520,7 +520,7 @@ mod tests {
     }
 
     #[test]
-    fn un_error_del_agente_da_una_lista_vacia() {
+    fn un_error_del_dispositivo_da_una_lista_vacia() {
         // «noSuchName» de SNMP v1.
         let datos = respuesta_con(3, 2, &[(&SYS_NAME, NULO, &[])]);
         assert_eq!(respuesta(&datos, 3), Some(Vec::new()));
