@@ -2,6 +2,7 @@
 //! registro. Todo el `unsafe` del proyecto está en este directorio.
 
 mod consola;
+pub mod descubrir;
 mod discos;
 mod elevacion;
 mod eventos;

@@ -184,6 +184,29 @@ pub fn apagados_inesperados() -> Result<Vec<Evento>, ErrorSonda> {
     no_disponible()
 }
 
+/// Descubrimiento de equipos en la red: fuera de Windows no hay nada con
+/// que hacerlo, así que nadie contesta.
+pub mod descubrir {
+    use std::net::Ipv4Addr;
+    use std::time::Duration;
+
+    pub fn ping(_ip: Ipv4Addr, _espera: Duration) -> Option<u32> {
+        None
+    }
+
+    pub fn tabla_arp() -> Vec<(Ipv4Addr, [u8; 6])> {
+        Vec::new()
+    }
+
+    pub fn arp(_ip: Ipv4Addr) -> Option<[u8; 6]> {
+        None
+    }
+
+    pub fn nombre_dns(_ip: Ipv4Addr) -> Option<String> {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -9,10 +9,15 @@
 //!
 //! - [`rangos`]: qué direcciones se escanean.
 //! - [`oui`]: fabricante a partir de la MAC.
+//! - [`motor`]: el escaneo en sí, sobre una red real o simulada.
+//! - [`netbios`]: nombre y grupo de cada equipo.
 //! - [`clasificar`]: tipo de cada dispositivo, conocidos y alertas.
 
 pub mod clasificar;
+pub mod motor;
+pub mod netbios;
 pub mod oui;
+pub mod paralelo;
 pub mod rangos;
 
 use std::net::Ipv4Addr;

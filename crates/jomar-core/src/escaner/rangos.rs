@@ -159,6 +159,18 @@ impl Plan {
         self.total > limite as u64
     }
 
+    /// `true` si la dirección está en una red a la que este equipo se
+    /// conecta directamente: solo ahí tiene sentido el ARP.
+    pub fn es_local(&self, ip: Ipv4Addr) -> bool {
+        self.subredes.iter().any(|subred| {
+            subred.contiene(ip)
+                && self
+                    .propias
+                    .iter()
+                    .any(|(propia, _)| subred.contiene(*propia))
+        })
+    }
+
     /// Hay más direcciones de las que se escanean en ningún caso.
     pub fn inabarcable(&self) -> bool {
         self.total > LIMITE_ABSOLUTO as u64
@@ -399,6 +411,7 @@ mod tests {
             ]
         );
         assert!(!plan.supera(1024) && !plan.inabarcable() && !plan.vacio());
+        assert!(plan.es_local(ip("192.168.1.200")) && !plan.es_local(ip("10.50.50.9")));
     }
 
     #[test]
@@ -466,6 +479,8 @@ mod tests {
         assert!(!plan.direcciones.contains(&ip("192.168.1.10")));
         assert!(plan.direcciones.contains(&ip("192.168.1.64")));
         assert!(plan.direcciones.contains(&ip("10.0.5.6")));
+        // La subred extra queda al otro lado de un router: no es local.
+        assert!(!plan.es_local(ip("10.0.5.6")) && plan.es_local(ip("192.168.1.64")));
         assert_eq!(
             plan.avisos,
             [
