@@ -15,7 +15,6 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use chrono::Local;
-use clap::Parser;
 use jomar_core::informe::Escrito;
 use jomar_core::{diagnostico, sistema};
 use ratatui::DefaultTerminal;
@@ -39,7 +38,14 @@ const SALIDA_SIN_INFORME: u8 = 2;
 const LIMITE_SONDAS: Duration = Duration::from_secs(120);
 
 fn main() -> ExitCode {
-    let args = cli::Args::parse();
+    let args = match cli::leer() {
+        cli::Orden::Ejecutar(args) => args,
+        cli::Orden::Informado => return ExitCode::SUCCESS,
+        cli::Orden::UsoIncorrecto(mensaje) => {
+            eprintln!("{mensaje}");
+            return ExitCode::from(cli::SALIDA_USO_INCORRECTO);
+        }
+    };
     activar_diagnostico(&args);
     let codigo = if args.report {
         match informe_sin_interfaz(&args) {

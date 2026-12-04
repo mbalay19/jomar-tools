@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{ArgAction, Parser};
 
 const PLANTILLA_AYUDA: &str = "\
@@ -61,6 +62,83 @@ pub struct Args {
     version: Option<bool>,
 }
 
+/// Código de salida cuando la línea de órdenes no es válida. Coincide con
+/// el de «no se pudo escribir el informe»: en los dos casos no hay informe.
+pub const SALIDA_USO_INCORRECTO: u8 = 2;
+
+/// Resumen de uso que acompaña a los errores.
+const USO: &str = "Uso: jomar-diag [--report [--out <DIR>] [--solo-json | --solo-txt]]\n\
+                   Para ver todas las opciones: jomar-diag --help";
+
+/// Resultado de leer la línea de órdenes.
+pub enum Orden {
+    Ejecutar(Args),
+    /// Se pidió la ayuda o la versión: ya está impresa.
+    Informado,
+    /// Argumentos no válidos, con el mensaje para el usuario.
+    UsoIncorrecto(String),
+}
+
+/// Lee la línea de órdenes del proceso.
+pub fn leer() -> Orden {
+    interpretar(Args::try_parse())
+}
+
+fn interpretar(resultado: Result<Args, clap::Error>) -> Orden {
+    match resultado {
+        Ok(args) => Orden::Ejecutar(args),
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+            ) =>
+        {
+            // La ayuda y la versión ya están en castellano: se imprimen tal cual.
+            let _ = error.print();
+            Orden::Informado
+        }
+        Err(error) => Orden::UsoIncorrecto(format!("Error: {}\n\n{USO}", explicar(&error))),
+    }
+}
+
+/// Texto de un dato de contexto del error (una opción, un valor…).
+fn contexto(error: &clap::Error, clase: ContextKind) -> Option<String> {
+    let texto = match error.get(clase)? {
+        ContextValue::String(texto) => texto.clone(),
+        ContextValue::Strings(textos) => textos.join(", "),
+        otro => otro.to_string(),
+    };
+    (!texto.is_empty()).then_some(texto)
+}
+
+/// Explica en castellano un error de uso. clap solo sabe redactarlos en
+/// inglés, así que aquí se reformulan a partir de su tipo y de las
+/// opciones implicadas.
+fn explicar(error: &clap::Error) -> String {
+    let opcion = contexto(error, ContextKind::InvalidArg).unwrap_or_default();
+    match error.kind() {
+        ErrorKind::UnknownArgument => format!("la opción «{opcion}» no existe."),
+        ErrorKind::ArgumentConflict => match contexto(error, ContextKind::PriorArg) {
+            Some(otra) => format!("«{opcion}» no se puede usar junto con «{otra}»."),
+            None => format!("«{opcion}» no se puede combinar con las demás opciones indicadas."),
+        },
+        ErrorKind::MissingRequiredArgument => {
+            format!("falta «{opcion}», que es necesaria con las opciones indicadas.")
+        }
+        ErrorKind::InvalidValue | ErrorKind::ValueValidation | ErrorKind::NoEquals => {
+            match contexto(error, ContextKind::InvalidValue) {
+                Some(valor) => format!("«{valor}» no es un valor válido para «{opcion}»."),
+                None => format!("«{opcion}» necesita un valor."),
+            }
+        }
+        ErrorKind::TooManyValues | ErrorKind::WrongNumberOfValues | ErrorKind::TooFewValues => {
+            format!("«{opcion}» no lleva ese número de valores.")
+        }
+        ErrorKind::InvalidUtf8 => "los argumentos contienen caracteres no válidos.".to_owned(),
+        _ => "los argumentos no son válidos.".to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -115,6 +193,89 @@ mod tests {
         }
         // El volcado de pantallas ya no existe: lo cubre --report.
         assert!(Args::try_parse_from(["jomar-diag", "--volcado"]).is_err());
+    }
+
+    fn error_de(argumentos: &[&str]) -> String {
+        match interpretar(Args::try_parse_from(argumentos)) {
+            Orden::UsoIncorrecto(mensaje) => mensaje,
+            _ => panic!("{argumentos:?} debería ser un uso incorrecto"),
+        }
+    }
+
+    #[test]
+    fn los_errores_de_uso_salen_en_castellano() {
+        let casos: [(&[&str], &str); 6] = [
+            (
+                &["jomar-diag", "--volcado"],
+                "Error: la opción «--volcado» no existe.",
+            ),
+            (
+                &["jomar-diag", "--report", "--solo-json", "--solo-txt"],
+                "no se puede usar junto con",
+            ),
+            (
+                &["jomar-diag", "--solo-txt"],
+                "Error: falta «--report», que es necesaria con las opciones indicadas.",
+            ),
+            (
+                &["jomar-diag", "--out", "informes"],
+                "Error: falta «--report»",
+            ),
+            (
+                &["jomar-diag", "--report", "--out"],
+                "Error: «--out <DIR>» necesita un valor.",
+            ),
+            (
+                &["jomar-diag", "sobra"],
+                "Error: la opción «sobra» no existe.",
+            ),
+        ];
+        for (argumentos, esperado) in casos {
+            let mensaje = error_de(argumentos);
+            assert!(
+                mensaje.contains(esperado),
+                "{argumentos:?}: falta «{esperado}» en:\n{mensaje}"
+            );
+            // Siempre con el resumen de uso, y nada del texto inglés de clap.
+            assert!(mensaje.contains("Uso: jomar-diag [--report"), "{mensaje}");
+            assert!(mensaje.contains("jomar-diag --help"), "{mensaje}");
+            for ingles in [
+                "error:",
+                "Usage",
+                "unexpected",
+                "required",
+                "cannot be used",
+                "For more",
+            ] {
+                assert!(
+                    !mensaje.contains(ingles),
+                    "{argumentos:?}: «{ingles}» en:\n{mensaje}"
+                );
+            }
+        }
+        // En el conflicto se nombran las dos opciones.
+        let conflicto = error_de(&["jomar-diag", "--report", "--solo-json", "--solo-txt"]);
+        assert!(conflicto.contains("--solo-json") && conflicto.contains("--solo-txt"));
+        assert_eq!(SALIDA_USO_INCORRECTO, 2);
+    }
+
+    #[test]
+    fn la_ayuda_y_la_version_no_son_errores() {
+        for opcion in ["--help", "-h", "--version", "-V"] {
+            let error = Args::try_parse_from(["jomar-diag", opcion])
+                .expect_err("clap las devuelve como «error»");
+            assert!(
+                matches!(
+                    error.kind(),
+                    ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+                ),
+                "{opcion}"
+            );
+        }
+        assert!(matches!(
+            interpretar(Args::try_parse_from(["jomar-diag", "--report"])),
+            Orden::Ejecutar(_)
+        ));
     }
 
     #[test]
