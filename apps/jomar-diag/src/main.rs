@@ -11,7 +11,7 @@ mod ui;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use chrono::Local;
@@ -38,6 +38,7 @@ const SALIDA_SIN_INFORME: u8 = 2;
 const LIMITE_SONDAS: Duration = Duration::from_secs(120);
 
 fn main() -> ExitCode {
+    let arranque = Instant::now();
     let args = match cli::leer() {
         cli::Orden::Ejecutar(args) => args,
         cli::Orden::Informado => return ExitCode::SUCCESS,
@@ -56,7 +57,7 @@ fn main() -> ExitCode {
             }
         }
     } else {
-        match ejecutar_tui() {
+        match ejecutar_tui(arranque) {
             Ok(()) => SALIDA_CORRECTA,
             Err(error) => {
                 eprintln!("Error: {error:#}");
@@ -124,7 +125,7 @@ fn proceso_padre() -> (String, String) {
     (padre.to_string(), nombre)
 }
 
-fn ejecutar_tui() -> Result<()> {
+fn ejecutar_tui(arranque: Instant) -> Result<()> {
     // `try_init` activa el modo raw y la pantalla alternativa, e instala un
     // hook de pánico que restaura el terminal antes de mostrar el mensaje.
     // Con `panic = "abort"` el hook se ejecuta igualmente antes de abortar.
@@ -137,7 +138,7 @@ fn ejecutar_tui() -> Result<()> {
     } else {
         sistema::poner_icono_consola()
     };
-    let resultado = bucle(&mut terminal);
+    let resultado = bucle(&mut terminal, arranque);
     ratatui::restore();
     resultado
 }
@@ -167,8 +168,9 @@ fn preparar() -> Result<(App, Receiver<Mensaje>)> {
     Ok((app, mensajes))
 }
 
-fn bucle(terminal: &mut DefaultTerminal) -> Result<()> {
+fn bucle(terminal: &mut DefaultTerminal, arranque: Instant) -> Result<()> {
     let (mut app, mensajes) = preparar()?;
+    let mut primera_pantalla = true;
     loop {
         while let Ok(mensaje) = mensajes.try_recv() {
             app.recibir(mensaje);
@@ -176,6 +178,15 @@ fn bucle(terminal: &mut DefaultTerminal) -> Result<()> {
         // Avanza lo que esté en marcha en segundo plano (la exportación).
         app.tic();
         terminal.draw(|frame| ui::dibujar(frame, &mut app))?;
+        if primera_pantalla {
+            // Sirve para medir el arranque: de aquí en adelante el usuario
+            // ya ve la interfaz, aunque las sondas sigan trabajando.
+            primera_pantalla = false;
+            diagnostico::anotar(format!(
+                "interfaz: primera pantalla a los {} ms del arranque",
+                arranque.elapsed().as_millis()
+            ));
+        }
         if app.salir {
             return Ok(());
         }
