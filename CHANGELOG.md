@@ -4,6 +4,29 @@ Los cambios relevantes de cada versión de las herramientas de Jomar. Las
 versiones siguen el esquema `MAYOR.MENOR.PARCHE` y cada una se publica con
 un tag `vX.Y.Z`.
 
+## [Sin publicar]
+
+### Correcciones
+
+- Las impresoras con puerto TCP/IP, WSD o IPP se reconocen como
+  impresoras de red y se muestra su dirección.
+- La temperatura, el desgaste y las horas de los discos NVMe se leen del
+  propio disco, sin necesidad de administrador. Si un disco no informa de
+  estos contadores, se dice en lugar de no mostrar nada.
+- La memoria soldada a la placa se indica como no ampliable, sin ranuras
+  libres ni máximo, y sus chips se agrupan en una línea.
+- En los usuarios locales, el último inicio de las cuentas vinculadas a
+  una cuenta de Microsoft se toma del último uso de su perfil, y los datos
+  que Windows no conoce se muestran con una raya en lugar de «nunca» o
+  «hace 0 días».
+- Las tareas programadas que Windows crea por usuario ya no aparecen entre
+  las ajenas a Windows.
+
+### Novedades
+
+- Alerta cuando la red local usa direcciones públicas en lugar de un rango
+  privado.
+
 ## [0.1.0] - 2026-12-04
 
 Primera versión de **jomar-diag**, el diagnóstico portable de equipos

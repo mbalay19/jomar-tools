@@ -102,7 +102,7 @@ Lo que se gana como administrador:
 
 | Sección   | Dato |
 |-----------|------|
-| Discos    | Temperatura, desgaste y horas de uso de cada disco. |
+| Discos    | Desgaste y horas de uso de los discos que no son NVMe (los NVMe los dan sin administrador). |
 | Seguridad | Estado de BitLocker de cada volumen. |
 | Seguridad | Estado del chip TPM. |
 

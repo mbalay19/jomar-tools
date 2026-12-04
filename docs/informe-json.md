@@ -98,7 +98,7 @@ se indica; los tamaños, en bytes.
 | `union`              | objeto   | Unión a AD (`ad`, `ad_nombre`), a Entra ID (`entra`: tenant, dispositivo, MDM) y controlador de dominio. |
 | `usuario_actual`     | objeto   | Cuenta, SID y si el proceso está elevado. |
 | `sesiones`           | lista    | Sesiones abiertas: usuario, dominio, estado y estación. |
-| `usuarios_locales`   | lista    | Cuentas locales: estado, si es administrador, último inicio (segundos desde 1970) y contraseña. |
+| `usuarios_locales`   | lista    | Cuentas locales: estado, si es administrador, último inicio (segundos desde 1970; `null` si Windows no lo anota), `ultimo_uso_perfil` y contraseña. |
 | `administradores`    | lista    | Miembros del grupo de administradores: cuenta, SID y tipo. |
 | `perfiles`           | lista    | Perfiles en disco: carpeta, cuenta y último uso. |
 | `defender`           | objeto   | Estado de Microsoft Defender, versiones y antigüedad de las firmas. |
@@ -109,9 +109,9 @@ se indica; los tamaños, en bytes.
 | `tpm`                | objeto   | Chip TPM: presente, versión, fabricante y estado. Requiere administrador. |
 | `actualizaciones`    | lista    | Actualizaciones instaladas: identificador (KB), descripción y fecha. |
 | `discos_fisicos`     | lista    | Discos: nombre, tipo, bus, tamaño, serie, firmware y `salud` (`Sano`, `Aviso`, `Malo`, `Desconocida`). |
-| `fiabilidad_discos`  | lista    | Temperatura, desgaste, horas y errores de cada disco (enlaza por `id`). Requiere administrador. |
+| `fiabilidad_discos`  | lista    | Una entrada por disco (enlaza por `id`) con temperatura, desgaste, horas, errores y apagados bruscos; cada dato es `null` si el disco no lo informa. `falta_por_admin` indica que como administrador podría haber más. |
 | `conectividad`       | lista    | Prueba TCP a cada destino: `host`, `puerto`, `latencia_ms` o `error`. |
-| `config_red`         | lista    | Por adaptador con IP: direcciones, puertas de enlace, DNS y DHCP. |
+| `config_red`         | lista    | Por adaptador con IP: direcciones (`ips`) con sus `mascaras`, puertas de enlace, DNS y DHCP. |
 | `wifi`               | lista    | Adaptadores Wi-Fi y su conexión (SSID, señal, estándar, seguridad). Vacía si no hay Wi-Fi. |
 | `unidades_red`       | lista    | Unidades de red: letra, ruta, `conectada` y `recordada`. |
 | `proxy`              | objeto   | Proxy del sistema (WinHTTP) y del usuario. |
@@ -120,7 +120,7 @@ se indica; los tamaños, en bytes.
 | `memoria_fisica`     | objeto   | Ranuras, máximo admitido y `modulos` (capacidad, tipo, velocidad, referencia). |
 | `video`              | objeto   | `graficas` y `monitores`. |
 | `baterias`           | lista    | Carga, estado, capacidad de fábrica y actual (mWh) y ciclos. Vacía en un sobremesa. |
-| `impresoras`         | lista    | Nombre, puerto, controlador y si es la predeterminada. |
+| `impresoras`         | lista    | Nombre, puerto, controlador, si es la predeterminada, `en_red`, tipo de `conexion` (`TCP/IP`, `WSD`, `IPP`, `USB`…) y `direccion` en la red si se conoce. |
 | `dispositivos`       | lista    | Dispositivos con problemas: nombre, clase, código y descripción. |
 | `windows`            | objeto   | Nombre, edición, versión comercial, compilación y fecha de instalación. |
 | `activacion`         | objeto   | `estado` (`Activado`, `SinLicencia`, `PeriodoDeGracia`, `Notificacion`, `Desconocido`), canal y final de la clave. |
