@@ -3,40 +3,63 @@
 mod app;
 mod cli;
 mod config;
+mod informe;
 mod live;
 mod sondas;
 mod ui;
 
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use chrono::Local;
 use clap::Parser;
+use jomar_core::informe::Escrito;
 use jomar_core::{diagnostico, sistema};
-use ratatui::backend::TestBackend;
+use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event};
-use ratatui::{DefaultTerminal, Terminal};
 
-use crate::app::{App, Seccion};
+use crate::app::App;
+use crate::informe::{Formatos, Informe};
 use crate::live::Mensaje;
 
 /// Espera máxima a un evento de teclado antes de redibujar. Marca también
 /// el retraso máximo con que se pinta una instantánea nueva.
 const ESPERA_EVENTOS: Duration = Duration::from_millis(200);
 
-fn main() -> Result<()> {
+/// Códigos de salida de `--report`.
+const SALIDA_CORRECTA: u8 = 0;
+const SALIDA_CON_ERRORES: u8 = 1;
+const SALIDA_SIN_INFORME: u8 = 2;
+
+/// Tiempo máximo que `--report` espera a las sondas. Las que no hayan
+/// terminado se anotan en el informe como error.
+const LIMITE_SONDAS: Duration = Duration::from_secs(120);
+
+fn main() -> ExitCode {
     let args = cli::Args::parse();
     activar_diagnostico(&args);
-    let resultado = match &args.volcado {
-        Some(destino) => volcado(destino),
-        None => ejecutar_tui(),
+    let codigo = if args.report {
+        match informe_sin_interfaz(&args) {
+            Ok(codigo) => codigo,
+            Err(error) => {
+                eprintln!("No se ha podido generar el informe: {error:#}");
+                SALIDA_SIN_INFORME
+            }
+        }
+    } else {
+        match ejecutar_tui() {
+            Ok(()) => SALIDA_CORRECTA,
+            Err(error) => {
+                eprintln!("Error: {error:#}");
+                SALIDA_CON_ERRORES
+            }
+        }
     };
-    match &resultado {
-        Ok(()) => diagnostico::anotar("fin: salida normal"),
-        Err(error) => diagnostico::anotar(format!("fin: error: {error:#}")),
-    }
-    resultado
+    diagnostico::anotar(format!("fin: código de salida {codigo}"));
+    ExitCode::from(codigo)
 }
 
 /// Activa el registro de diagnóstico si se ha pedido (argumento oculto o
@@ -133,6 +156,7 @@ fn preparar() -> Result<(App, Receiver<Mensaje>)> {
         && !app.admin
         && !sistema::en_windows_terminal()
         && sistema::ruta_windows_terminal().is_some();
+    app.destinos = informe::destinos_por_defecto();
     app.lanzar_sondas();
     Ok((app, mensajes))
 }
@@ -143,6 +167,8 @@ fn bucle(terminal: &mut DefaultTerminal) -> Result<()> {
         while let Ok(mensaje) = mensajes.try_recv() {
             app.recibir(mensaje);
         }
+        // Avanza lo que esté en marcha en segundo plano (la exportación).
+        app.tic();
         terminal.draw(|frame| ui::dibujar(frame, &mut app))?;
         if app.salir {
             return Ok(());
@@ -162,16 +188,25 @@ fn bucle(terminal: &mut DefaultTerminal) -> Result<()> {
     }
 }
 
-/// Alto del lienzo del volcado: de sobra para que ninguna sección quede
-/// cortada. Las filas que sobran se descartan al escribir.
-const ALTO_VOLCADO: u16 = 160;
-const ANCHO_VOLCADO: u16 = 130;
+/// Código de salida de `--report` una vez escrito el informe: distingue el
+/// informe completo del que lleva alguna sonda en error.
+fn codigo_de_salida(informe: &Informe) -> u8 {
+    if informe.sondas_con_error().is_empty() {
+        SALIDA_CORRECTA
+    } else {
+        SALIDA_CON_ERRORES
+    }
+}
 
-/// Modo de diagnóstico oculto (`--volcado [FICHERO]`): recoge datos reales
-/// y vuelca cada sección completa como texto. Sirve para revisar la
-/// interfaz sin terminal interactivo y para enviar una captura de un equipo.
-fn volcado(destino: &str) -> Result<()> {
+/// Modo sin interfaz (`--report`): ejecuta todas las sondas, escribe el
+/// informe, imprime dónde ha quedado y devuelve el código de salida.
+fn informe_sin_interfaz(args: &cli::Args) -> Result<u8> {
     let (mut app, mensajes) = preparar()?;
+    if let Some(carpeta) = &args.out {
+        // Si se pide una carpeta concreta no hay alternativa: escribir en
+        // otro sitio sin avisar rompería el script que la espera ahí.
+        app.destinos = vec![carpeta.clone()];
+    }
     // Tres instantáneas: la primera siempre trae la CPU a cero y la tercera
     // llega ya con la cadencia normal de un segundo.
     let mut recibidas = 0;
@@ -187,36 +222,91 @@ fn volcado(destino: &str) -> Result<()> {
             Err(RecvTimeoutError::Disconnected) => bail!("el hilo de datos ha terminado"),
         }
     }
-    let mut texto = String::new();
-    if !app.esperar_sondas(Duration::from_secs(90)) {
-        texto.push_str("[aviso] quedan sondas sin terminar\n");
+    let completas = app.esperar_sondas(LIMITE_SONDAS);
+
+    let ahora = Local::now();
+    let informe = informe::construir(&app, ahora);
+    let formatos = Formatos {
+        txt: !args.solo_json,
+        json: !args.solo_txt,
+    };
+    let ficheros =
+        informe::ficheros(&mut app, &informe, ahora, formatos).map_err(anyhow::Error::msg)?;
+    let base = jomar_core::informe::nombre_base(&app.equipo, &informe::marca(ahora));
+    let escrito = jomar_core::informe::escribir(&app.destinos, &base, &ficheros)?;
+    imprimir_resultado(&escrito, &informe, completas);
+    Ok(codigo_de_salida(&informe))
+}
+
+fn imprimir_resultado(escrito: &Escrito, informe: &Informe, completas: bool) {
+    println!("Informe escrito:");
+    for fichero in &escrito.ficheros {
+        println!("  {}", fichero.display());
     }
-    if let Some(aviso) = app.aviso() {
-        texto.push_str(&format!("[aviso] {aviso}\n"));
+    if let Some(motivo) = &escrito.motivo_alternativa {
+        eprintln!("Aviso: no se pudo guardar en la carpeta prevista ({motivo}).");
     }
-    app.foco = app::Foco::Contenido;
-    for seccion in Seccion::TODAS {
-        app.seccion = seccion;
-        let mut terminal = Terminal::new(TestBackend::new(ANCHO_VOLCADO, ALTO_VOLCADO))?;
-        terminal.draw(|frame| ui::dibujar(frame, &mut app))?;
-        let pantalla = ui::a_texto(terminal.backend().buffer());
-        // Fuera las filas en las que solo quedan los marcos verticales.
-        for fila in pantalla.lines() {
-            if fila.chars().any(|c| !c.is_whitespace() && c != '│') {
-                texto.push_str(fila);
-                texto.push('\n');
-            }
+    if !informe.equipo.elevado {
+        eprintln!("Aviso: generado sin administrador; hay secciones incompletas.");
+    }
+    if !completas {
+        eprintln!("Aviso: alguna sonda no terminó a tiempo.");
+    }
+    let errores = informe.sondas_con_error();
+    if !errores.is_empty() {
+        eprintln!("Sondas con error: {}", errores.join(", "));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::pruebas::{SondaFija, app_con_sondas, sondas_de_ejemplo};
+    use crate::sondas::id;
+    use jomar_core::error::ErrorSonda;
+    use std::sync::Arc;
+
+    fn informe_con(respuesta: Result<sondas::Datos, ErrorSonda>) -> Informe {
+        let mut sondas = sondas_de_ejemplo();
+        sondas.retain(|s| s.id() != id::WIFI);
+        sondas.push(Arc::new(SondaFija {
+            id: id::WIFI,
+            respuesta,
+        }));
+        let (app, _rx) = app_con_sondas(sondas);
+        app.lanzar_sondas();
+        assert!(app.esperar_sondas(Duration::from_secs(10)));
+        informe::construir(&app, Local::now())
+    }
+
+    #[test]
+    fn codigos_de_salida_del_informe() {
+        // Todo bien.
+        let bien = informe_con(Ok(sondas::Datos::Wifi(Vec::new())));
+        assert_eq!(codigo_de_salida(&bien), SALIDA_CORRECTA);
+        // Que falte la elevación o que algo no exista no es un error.
+        for esperado in [
+            ErrorSonda::RequiereAdmin,
+            ErrorSonda::NoDisponible("sin Wi-Fi".into()),
+        ] {
+            assert_eq!(
+                codigo_de_salida(&informe_con(Err(esperado))),
+                SALIDA_CORRECTA
+            );
         }
-        texto.push('\n');
+        // Una sonda que falla de verdad deja el informe escrito, con código 1.
+        for fallo in [
+            ErrorSonda::Fallo("WMI no responde".into()),
+            ErrorSonda::TiempoAgotado,
+        ] {
+            assert_eq!(
+                codigo_de_salida(&informe_con(Err(fallo))),
+                SALIDA_CON_ERRORES
+            );
+        }
+        assert_eq!(
+            (SALIDA_CORRECTA, SALIDA_CON_ERRORES, SALIDA_SIN_INFORME),
+            (0, 1, 2)
+        );
     }
-    if destino == "-" {
-        print!("{texto}");
-    } else {
-        // Con BOM para que el Bloc de notas lo abra como UTF-8.
-        let mut bytes = vec![0xEF, 0xBB, 0xBF];
-        bytes.extend_from_slice(texto.replace('\n', "\r\n").as_bytes());
-        std::fs::write(destino, bytes).with_context(|| format!("no se pudo escribir {destino}"))?;
-        println!("Volcado escrito en {destino}");
-    }
-    Ok(())
 }

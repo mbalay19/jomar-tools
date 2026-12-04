@@ -272,14 +272,6 @@ pub fn error(frame: &mut Frame, area: Rect, motivo: &str) {
     );
 }
 
-/// Sección cuyos datos todavía no están implementados.
-pub fn no_disponible(frame: &mut Frame, area: Rect) {
-    frame.render_widget(
-        Paragraph::new(texto_tenue("Sección aún no disponible en esta versión.")),
-        area,
-    );
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

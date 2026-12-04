@@ -5,6 +5,8 @@ pub mod conectividad;
 
 use std::sync::Arc;
 
+use serde::Serialize;
+
 use jomar_core::error::ErrorSonda;
 use jomar_core::probe::{Contexto, Probe};
 use jomar_core::sistema;
@@ -60,11 +62,59 @@ pub mod id {
     pub const EVENTOS_APLICACION: &str = "eventos_aplicacion";
 }
 
+/// Nombre legible de cada sonda, para el progreso de la exportación y
+/// para el informe.
+pub fn titulo(identificador: &str) -> &'static str {
+    match identificador {
+        id::CONECTIVIDAD => "Conectividad",
+        id::UNION => "Unión a AD y Entra ID",
+        id::USUARIO_ACTUAL => "Usuario actual",
+        id::SESIONES => "Sesiones abiertas",
+        id::USUARIOS_LOCALES => "Usuarios locales",
+        id::ADMINISTRADORES => "Grupo de administradores",
+        id::PERFILES => "Perfiles en disco",
+        id::DEFENDER => "Microsoft Defender",
+        id::ANTIVIRUS => "Antivirus registrado",
+        id::FIREWALL => "Firewall",
+        id::BITLOCKER => "BitLocker",
+        id::SEGURIDAD_SISTEMA => "UAC, arranque seguro y reinicio pendiente",
+        id::TPM => "TPM",
+        id::ACTUALIZACIONES => "Actualizaciones instaladas",
+        id::DISCOS_FISICOS => "Discos físicos",
+        id::FIABILIDAD_DISCOS => "Fiabilidad de los discos",
+        id::CONFIG_RED => "Configuración IP",
+        id::WIFI => "Wi-Fi",
+        id::UNIDADES_RED => "Unidades de red",
+        id::PROXY => "Proxy",
+        id::PUERTOS => "Puertos en escucha",
+        id::HARDWARE => "Equipo, BIOS y procesador",
+        id::MEMORIA_FISICA => "Módulos de memoria",
+        id::VIDEO => "Gráficos y pantallas",
+        id::BATERIAS => "Batería",
+        id::IMPRESORAS => "Impresoras",
+        id::DISPOSITIVOS => "Dispositivos con problemas",
+        id::WINDOWS => "Versión de Windows",
+        id::ACTIVACION => "Activación de Windows",
+        id::OFFICE => "Microsoft 365",
+        id::PROGRAMAS => "Programas instalados",
+        id::SERVICIOS => "Servicios detenidos",
+        id::INICIO => "Programas de inicio",
+        id::TAREAS => "Tareas programadas",
+        id::APAGADOS => "Apagados inesperados",
+        id::EVENTOS_SISTEMA => "Errores del sistema",
+        id::EVENTOS_APLICACION => "Errores de aplicaciones",
+        _ => "Sonda sin nombre",
+    }
+}
+
 /// Datos que puede devolver una sonda.
 // Las variantes tienen tamaños muy distintos, pero solo existe un valor por
 // sonda y siempre detrás de un `Arc`: no compensa añadir indirecciones.
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+// En el informe JSON cada sonda lleva sus datos tal cual, sin el nombre de
+// la variante: la sonda ya se identifica por su clave.
+#[serde(untagged)]
 pub enum Datos {
     Conectividad(Vec<Conexion>),
     Union(Union),
@@ -276,6 +326,10 @@ mod tests {
         let sondas = todas(&Config::default());
         let ids: HashSet<&str> = sondas.iter().map(|s| s.id()).collect();
         assert_eq!(ids.len(), sondas.len(), "hay identificadores repetidos");
+        // Todas tienen nombre propio para el informe, y ninguno se repite.
+        let titulos: HashSet<&str> = sondas.iter().map(|s| titulo(s.id())).collect();
+        assert_eq!(titulos.len(), sondas.len(), "hay títulos repetidos");
+        assert!(!titulos.contains(titulo("no existe")));
         for seccion in Seccion::TODAS {
             for id in de_seccion(seccion) {
                 assert!(

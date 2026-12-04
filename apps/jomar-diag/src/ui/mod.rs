@@ -7,12 +7,14 @@ pub mod simbolos;
 mod tema;
 
 use chrono::Local;
+use jomar_core::alerts::{self, Alerta};
 use jomar_core::pool::Estado;
-use ratatui::Frame;
+use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, List, ListItem, ListState, Paragraph};
+use ratatui::{Frame, Terminal};
 
 use crate::app::{App, Foco, Seccion};
 use crate::sondas::{Datos, id};
@@ -169,6 +171,11 @@ fn dibujar_contenido(frame: &mut Frame, area: Rect, app: &mut App) {
         piezas::error(frame, interior, motivo);
         return;
     }
+    dibujar_seccion(frame, interior, app);
+}
+
+/// Dibuja el contenido de la sección actual, sin marcos.
+fn dibujar_seccion(frame: &mut Frame, interior: Rect, app: &mut App) {
     match app.seccion {
         Seccion::Resumen => secciones::resumen::dibujar(frame, interior, app),
         Seccion::Cpu => secciones::cpu::dibujar(frame, interior, app),
@@ -183,8 +190,77 @@ fn dibujar_contenido(frame: &mut Frame, area: Rect, app: &mut App) {
         Seccion::Software => secciones::software::dibujar(frame, interior, app),
         Seccion::Servicios => secciones::servicios::dibujar(frame, interior, app),
         Seccion::Eventos => secciones::eventos::dibujar(frame, interior, app),
-        _ => piezas::no_disponible(frame, interior),
+        Seccion::Exportar => secciones::exportar::dibujar(frame, interior, app),
     }
+}
+
+/// Texto que el informe quita de la sección Software.
+pub const INVITACION_BUSCAR: &str = secciones::software::INVITACION_BUSCAR;
+
+/// Alto del lienzo con el que se mide una sección antes de volcarla.
+const ALTO_DE_MEDIDA: u16 = 60;
+
+/// Alertas vigentes, las mismas que enseña el panel del resumen. Sin datos
+/// en vivo solo cuentan las que salen de las sondas.
+pub fn alertas(app: &App) -> Vec<Alerta> {
+    let vacia = crate::live::Instantanea::default();
+    let entrada = match &app.vivo {
+        Some(vivo) => secciones::resumen::entrada_alertas(app, vivo),
+        None => {
+            let mut entrada = secciones::resumen::entrada_alertas(app, &vacia);
+            // Una instantánea vacía no dice nada de la RAM ni del tiempo
+            // encendido.
+            entrada.ram_pct = None;
+            entrada.segundos_encendido = None;
+            entrada.cpu_alta_segundos = None;
+            entrada
+        }
+    };
+    alerts::evaluar(&entrada)
+}
+
+fn pintar_seccion(app: &mut App, ancho: u16, alto: u16) -> Option<String> {
+    let mut terminal = Terminal::new(TestBackend::new(ancho, alto)).ok()?;
+    terminal
+        .draw(|frame| dibujar_seccion(frame, frame.area(), app))
+        .ok()?;
+    Some(a_texto(terminal.backend().buffer()))
+}
+
+/// Contenido completo de una sección como líneas de texto, tal como se ve
+/// en pantalla pero sin límite de alto. Lo usa el informe; no altera lo
+/// que el usuario tiene en pantalla.
+pub fn seccion_a_texto(app: &mut App, seccion: Seccion, ancho: u16) -> Vec<String> {
+    let indice = seccion.indice();
+    let seccion_anterior = std::mem::replace(&mut app.seccion, seccion);
+    let desplazamiento_anterior = app.desplazamiento[indice];
+    // Una búsqueda a medias en Software no debe recortar el informe.
+    let busqueda = std::mem::take(&mut app.software);
+
+    // Primera pasada para medir: pidiendo «el final», el dibujado deja en
+    // el desplazamiento cuántas líneas no han cabido.
+    app.desplazamiento[indice] = usize::MAX;
+    let mut texto = pintar_seccion(app, ancho, ALTO_DE_MEDIDA);
+    let ocultas = app.desplazamiento[indice];
+    app.desplazamiento[indice] = 0;
+    if ocultas > 0 && ocultas != usize::MAX {
+        let alto = u16::try_from(usize::from(ALTO_DE_MEDIDA) + ocultas).unwrap_or(u16::MAX);
+        texto = pintar_seccion(app, ancho, alto);
+    }
+
+    app.seccion = seccion_anterior;
+    app.desplazamiento[indice] = desplazamiento_anterior;
+    app.software = busqueda;
+
+    let mut lineas: Vec<String> = texto
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    while lineas.last().is_some_and(|linea| linea.trim().is_empty()) {
+        lineas.pop();
+    }
+    lineas
 }
 
 fn atajos(pares: &[(&str, &str)]) -> Line<'static> {
@@ -243,6 +319,14 @@ fn dibujar_pie(frame: &mut Frame, area: Rect, app: &App) {
             ("?", "ayuda"),
             ("q", "salir"),
         ]
+    } else if app.seccion == Seccion::Exportar {
+        vec![
+            ("Enter", "generar informe"),
+            ("o", "abrir carpeta"),
+            ("Esc", "menú"),
+            ("?", "ayuda"),
+            ("q", "salir"),
+        ]
     } else if app.seccion == Seccion::Software {
         vec![
             (&flechas_y_paginas, "desplazar"),
@@ -288,7 +372,7 @@ fn dibujar_ayuda(frame: &mut Frame, area: Rect) {
     let moverse = format!("{} {}  j k", s.arriba, s.abajo);
     let entrar = format!("Enter  {}", s.derecha);
     let volver = format!("Esc  {}", s.izquierda);
-    let atajos: [(&str, &str); 17] = [
+    let atajos: [(&str, &str); 18] = [
         (&moverse, "Moverse por el menú o desplazar el contenido"),
         (&entrar, "Entrar en el contenido de la sección"),
         (&volver, "Volver al menú"),
@@ -296,7 +380,8 @@ fn dibujar_ayuda(frame: &mut Frame, area: Rect) {
         ("PgUp PgDn", "Desplazar una página"),
         ("Inicio Fin", "Ir al principio o al final"),
         ("r", "Refrescar la sección"),
-        ("e", "Exportar el informe"),
+        ("e", "Generar el informe (.txt y .json)"),
+        ("o", "Abrir la carpeta del último informe"),
         ("a", "Relanzar como administrador"),
         ("w", "Abrir en Windows Terminal (si está instalado)"),
         ("?", "Mostrar esta ayuda"),
@@ -385,9 +470,6 @@ pub fn a_texto(buffer: &Buffer) -> String {
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
-
-    use ratatui::Terminal;
-    use ratatui::backend::TestBackend;
 
     use super::*;
     use std::sync::Arc;
@@ -939,6 +1021,105 @@ mod tests {
             assert!(texto.contains(esperado), "falta «{esperado}» en:\n{texto}");
         }
         assert!(!texto.contains("error:"), "{texto}");
+    }
+
+    #[test]
+    fn exportar_muestra_destino_progreso_y_resultado() {
+        use crate::app::Exportacion;
+        use crate::app::pruebas::{CarpetaTemporal, esperar_exportacion};
+
+        let temporal = CarpetaTemporal::nueva();
+        let pen = temporal.0.join("pen");
+        std::fs::write(&pen, b"x").expect("bloqueo");
+        // Sondas sin lanzar: el progreso empieza en cero.
+        let (mut app, _rx) = app_con_sondas(crate::app::pruebas::sondas_de_ejemplo());
+        app.destinos = vec![pen.join("informes"), temporal.0.join("actual")];
+        app.seccion = Seccion::Exportar;
+        app.foco = Foco::Contenido;
+        let total = app.ids_sondas().len();
+
+        let texto = pintar(&mut app, 140, 40);
+        for esperado in [
+            "un .txt para leerlo y un .json para consolidar el inventario.".to_owned(),
+            "Carpeta".to_owned(),
+            "Si no se puede".to_owned(),
+            "Todavía no se ha generado ningún informe".to_owned(),
+            format!("0 de {total} sondas"),
+            "Enter generar informe".to_owned(),
+            "o abrir carpeta".to_owned(),
+        ] {
+            assert!(texto.contains(&esperado), "falta «{esperado}» en:\n{texto}");
+        }
+
+        app.exportacion = Exportacion::Recogiendo;
+        assert!(pintar(&mut app, 140, 40).contains("Recogiendo los datos que faltan"));
+        app.exportacion = Exportacion::Escribiendo;
+        assert!(pintar(&mut app, 140, 40).contains("Escribiendo el informe"));
+
+        app.exportacion = Exportacion::Inactiva;
+        app.exportar();
+        esperar_exportacion(&mut app);
+        let texto = pintar(&mut app, 140, 40);
+        for esperado in [
+            "√ Informe guardado".to_owned(),
+            ".txt".to_owned(),
+            ".json".to_owned(),
+            "No se pudo guardar en la carpeta prevista; se ha usado la alternativa.".to_owned(),
+            "Generado sin administrador".to_owned(),
+            "Pulsa o para abrir la carpeta".to_owned(),
+        ] {
+            assert!(texto.contains(&esperado), "falta «{esperado}» en:\n{texto}");
+        }
+        assert!(
+            texto.contains(&temporal.0.join("actual").display().to_string()),
+            "{texto}"
+        );
+
+        app.exportacion =
+            Exportacion::Fallida("no se pudo escribir el informe: E:\\: acceso denegado".into());
+        let texto = pintar(&mut app, 140, 40);
+        assert!(
+            texto.contains("× No se ha podido guardar el informe"),
+            "{texto}"
+        );
+        assert!(texto.contains("acceso denegado"), "{texto}");
+    }
+
+    #[test]
+    fn mientras_se_exporta_se_ve_la_sonda_en_curso() {
+        use crate::app::Exportacion;
+        use jomar_core::probe::{Contexto, Probe};
+        use std::sync::Mutex;
+        use std::sync::mpsc::{Receiver, Sender, channel};
+
+        /// Sonda que no termina hasta que el test le da paso.
+        struct Lenta(Mutex<Receiver<()>>);
+        impl Probe<crate::sondas::Datos> for Lenta {
+            fn id(&self) -> &'static str {
+                id::ACTIVACION
+            }
+            fn ejecutar(&self, _c: &Contexto) -> Result<crate::sondas::Datos, ErrorSonda> {
+                let _ = self.0.lock().map(|paso| paso.recv());
+                Err(ErrorSonda::NoDisponible("prueba".into()))
+            }
+        }
+        let (dar_paso, paso): (Sender<()>, Receiver<()>) = channel();
+        let (mut app, _rx) = app_con_sondas(vec![Arc::new(Lenta(Mutex::new(paso)))]);
+        app.exportar();
+        // Hasta que la sonda arranca en su hilo.
+        let limite = std::time::Instant::now() + Duration::from_secs(10);
+        while app.progreso_sondas().en_curso.is_empty() {
+            assert!(std::time::Instant::now() < limite, "la sonda no arranca");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        app.tic();
+        // Con una sonda sin terminar, la exportación espera y lo enseña.
+        assert_eq!(app.exportacion, Exportacion::Recogiendo);
+        let texto = pintar(&mut app, 140, 40);
+        assert!(texto.contains("0 de 1 sondas"), "{texto}");
+        assert!(texto.contains("En curso: Activación de Windows"), "{texto}");
+        dar_paso.send(()).expect("dar paso");
+        assert!(app.esperar_sondas(Duration::from_secs(10)));
     }
 
     #[test]

@@ -15,6 +15,10 @@ const ANCHO_ORIGEN: usize = 7;
 /// Ancho mínimo de la columna del nombre, que se queda con lo que sobre.
 const ANCHO_NOMBRE_MINIMO: usize = 20;
 
+/// Invitación a buscar. El informe de texto la quita: en un fichero no
+/// hay nada que pulsar.
+pub const INVITACION_BUSCAR: &str = "Pulsa / para buscar";
+
 pub fn dibujar(frame: &mut Frame, area: Rect, app: &mut App) {
     let ancho = area.width;
     let mut lineas = Vec::new();
@@ -183,7 +187,7 @@ fn programas(lista: &[Programa], app: &App, ancho: usize, lineas: &mut Vec<Line<
             Span::styled(simbolos::actual().cursor, tema::acento()),
         ]
     } else if vista.filtro.trim().is_empty() {
-        vec![Span::styled("Pulsa / para buscar", tema::tenue())]
+        vec![Span::styled(INVITACION_BUSCAR, tema::tenue())]
     } else {
         vec![
             Span::styled("Buscar: ", tema::tenue()),

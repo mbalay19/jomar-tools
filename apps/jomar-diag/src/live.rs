@@ -10,6 +10,8 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use serde::{Serialize, Serializer};
+
 use sysinfo::{
     DiskKind, Disks, Networks, Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind,
     Users,
@@ -22,7 +24,28 @@ pub const INTERVALO: Duration = Duration::from_secs(1);
 /// más cara y la que menos cambia.
 const CICLOS_ENTRE_DISCOS: u64 = 5;
 
-#[derive(Debug, Clone, Default)]
+/// Redondea a una décima: en el informe JSON, «12.3» en lugar de los
+/// catorce decimales que arrastra un `f32`.
+fn decima(valor: f32) -> f64 {
+    (f64::from(valor) * 10.0).round() / 10.0
+}
+
+fn con_un_decimal<S: Serializer>(valor: &f32, serializador: S) -> Result<S::Ok, S::Error> {
+    serializador.serialize_f64(decima(*valor))
+}
+
+fn lista_con_un_decimal<S: Serializer>(
+    valores: &[f32],
+    serializador: S,
+) -> Result<S::Ok, S::Error> {
+    serializador.collect_seq(valores.iter().map(|valor| decima(*valor)))
+}
+
+fn sin_decimales<S: Serializer>(valor: &f64, serializador: S) -> Result<S::Ok, S::Error> {
+    serializador.serialize_f64(valor.round())
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct Instantanea {
     pub so_nombre: String,
     pub so_version: String,
@@ -34,18 +57,20 @@ pub struct Instantanea {
     pub procesos: Vec<Proceso>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct Cpu {
     pub modelo: String,
     pub nucleos_fisicos: Option<usize>,
     pub frecuencia_mhz: u64,
     /// Uso global, 0–100.
+    #[serde(serialize_with = "con_un_decimal")]
     pub uso: f32,
     /// Uso de cada procesador lógico, 0–100.
+    #[serde(serialize_with = "lista_con_un_decimal")]
     pub por_nucleo: Vec<f32>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct Memoria {
     pub total: u64,
     pub usada: u64,
@@ -53,7 +78,7 @@ pub struct Memoria {
     pub swap_usada: u64,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct Volumen {
     pub montaje: String,
     pub etiqueta: String,
@@ -71,23 +96,26 @@ impl Volumen {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct Interfaz {
     pub nombre: String,
     pub mac: String,
     pub ips: Vec<String>,
+    #[serde(serialize_with = "sin_decimales")]
     pub bajada_por_s: f64,
+    #[serde(serialize_with = "sin_decimales")]
     pub subida_por_s: f64,
     pub total_recibido: u64,
     pub total_enviado: u64,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct Proceso {
     pub pid: u32,
     pub nombre: String,
     /// Uso de CPU sobre el total del equipo, 0–100 (como el Administrador
     /// de tareas), no por núcleo.
+    #[serde(serialize_with = "con_un_decimal")]
     pub cpu: f32,
     pub memoria: u64,
     pub ruta: Option<String>,

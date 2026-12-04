@@ -3,19 +3,22 @@
 
 use std::collections::VecDeque;
 use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use jomar_core::alerts::UMBRAL_CPU_PCT;
 use jomar_core::error::ErrorSonda;
 use jomar_core::format;
+use jomar_core::informe::{ErrorInforme, Escrito};
 use jomar_core::pool::{Estado, Pool};
 use jomar_core::probe::Contexto;
 use jomar_core::{diagnostico, sistema};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::widgets::TableState;
 
+use crate::informe::{self, Formatos};
 use crate::live::{INTERVALO, Instantanea, Mensaje, Peticion, Proceso};
 use crate::sondas::{self, Datos, Sonda};
 
@@ -28,6 +31,10 @@ const DURACION_AVISO: Duration = Duration::from_secs(5);
 const HILOS_SONDAS: usize = 4;
 /// Líneas que avanza PgUp/PgDn en las secciones de texto.
 const PAGINA: usize = 10;
+/// Tiempo máximo que la exportación espera a las sondas. Pasado este
+/// plazo el informe se escribe con lo que haya, y lo que falte se anota
+/// como error.
+const LIMITE_EXPORTACION: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Seccion {
@@ -135,6 +142,35 @@ pub struct VistaSoftware {
     pub editando_filtro: bool,
 }
 
+/// Informe ya guardado.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InformeGuardado {
+    pub escrito: Escrito,
+    /// Sondas que terminaron con error (van detalladas en el informe).
+    pub sondas_con_error: usize,
+}
+
+/// En qué punto está la generación del informe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Exportacion {
+    Inactiva,
+    /// Esperando a que terminen las sondas.
+    Recogiendo,
+    /// Los ficheros se están escribiendo en otro hilo.
+    Escribiendo,
+    Hecha(InformeGuardado),
+    Fallida(String),
+}
+
+/// Avance de las sondas, para enseñarlo mientras se exporta.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Progreso {
+    pub terminadas: usize,
+    pub total: usize,
+    /// Nombres de las sondas en ejecución.
+    pub en_curso: Vec<&'static str>,
+}
+
 /// Proceso pendiente de confirmación para finalizarlo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Confirmacion {
@@ -183,6 +219,16 @@ pub struct App {
     /// Función que reabre la herramienta en Windows Terminal; campo por el
     /// mismo motivo que `relanzar`.
     pub(crate) abrir_wt: fn(&[String]) -> Result<(), ErrorSonda>,
+    pub exportacion: Exportacion,
+    /// Carpetas donde guardar el informe, por orden de preferencia.
+    pub destinos: Vec<PathBuf>,
+    exportando_desde: Option<Instant>,
+    /// Canal por el que el hilo que escribe el informe avisa del resultado,
+    /// junto con el número de sondas en error de ese informe.
+    escritura: Option<(Receiver<Result<Escrito, ErrorInforme>>, usize)>,
+    /// Función que abre una carpeta en el Explorador; campo por el mismo
+    /// motivo que `relanzar`.
+    pub(crate) abrir_carpeta: fn(&Path) -> Result<(), ErrorSonda>,
 }
 
 impl App {
@@ -226,6 +272,11 @@ impl App {
             relanzar: sistema::relanzar_elevado,
             ofrecer_wt: false,
             abrir_wt: sistema::abrir_en_windows_terminal,
+            exportacion: Exportacion::Inactiva,
+            destinos: Vec::new(),
+            exportando_desde: None,
+            escritura: None,
+            abrir_carpeta: sistema::abrir_carpeta,
         })
     }
 
@@ -282,6 +333,155 @@ impl App {
     /// teclas son texto y no atajos.
     pub fn editando_filtro(&self) -> bool {
         self.procesos.editando_filtro || self.software.editando_filtro
+    }
+
+    /// Identificadores de todas las sondas, en su orden de lanzamiento.
+    pub fn ids_sondas(&self) -> Vec<&'static str> {
+        self.sondas.iter().map(|sonda| sonda.id()).collect()
+    }
+
+    /// Cuántas sondas han terminado y cuáles están en marcha.
+    pub fn progreso_sondas(&self) -> Progreso {
+        let mut progreso = Progreso {
+            terminadas: 0,
+            total: self.sondas.len(),
+            en_curso: Vec::new(),
+        };
+        for sonda in &self.sondas {
+            let estado = self.sonda(sonda.id());
+            if estado.terminada() {
+                progreso.terminadas += 1;
+            } else if estado.en_curso() {
+                progreso.en_curso.push(sondas::titulo(sonda.id()));
+            }
+        }
+        progreso
+    }
+
+    /// Empieza a generar el informe: lanza las sondas que falten y pasa a
+    /// la sección Exportar, donde se ve el progreso. El resto lo hace
+    /// [`App::tic`], sin bloquear la interfaz.
+    pub fn exportar(&mut self) {
+        if matches!(
+            self.exportacion,
+            Exportacion::Recogiendo | Exportacion::Escribiendo
+        ) {
+            self.avisar("Ya se está generando el informe");
+            return;
+        }
+        self.seccion = Seccion::Exportar;
+        for sonda in &self.sondas {
+            // Faltan las que no se han ejecutado y las que fallaron de
+            // verdad. Repetir una que requiere administrador o que no
+            // aplica daría lo mismo.
+            let falta = match self.sonda(sonda.id()) {
+                Estado::Pendiente => true,
+                Estado::Fallida { error, .. } => !error.es_esperado(),
+                Estado::Ejecutando { .. } | Estado::Lista { .. } => false,
+            };
+            if falta {
+                self.pool.lanzar(Arc::clone(sonda));
+            }
+        }
+        diagnostico::anotar("exportar: recogiendo datos");
+        self.exportacion = Exportacion::Recogiendo;
+        self.exportando_desde = Some(Instant::now());
+    }
+
+    /// Avanza la exportación en curso. Se llama en cada vuelta del bucle
+    /// de la interfaz.
+    pub fn tic(&mut self) {
+        match self.exportacion {
+            Exportacion::Recogiendo => {
+                let agotado = self
+                    .exportando_desde
+                    .is_some_and(|desde| desde.elapsed() > LIMITE_EXPORTACION);
+                let faltan_datos_en_vivo = self.vivo.is_none() && self.fallo_vivo.is_none();
+                if agotado || (self.sondas_activas() == 0 && !faltan_datos_en_vivo) {
+                    self.escribir_informe();
+                }
+            }
+            Exportacion::Escribiendo => self.recoger_escritura(),
+            Exportacion::Inactiva | Exportacion::Hecha(_) | Exportacion::Fallida(_) => {}
+        }
+    }
+
+    /// Compone el informe con lo que hay y lo manda escribir a otro hilo:
+    /// un pen lento no debe congelar el teclado.
+    fn escribir_informe(&mut self) {
+        let ahora = chrono::Local::now();
+        let informe = informe::construir(self, ahora);
+        let ficheros = match informe::ficheros(self, &informe, ahora, Formatos::AMBOS) {
+            Ok(ficheros) => ficheros,
+            Err(motivo) => {
+                self.exportacion = Exportacion::Fallida(motivo);
+                return;
+            }
+        };
+        let base = jomar_core::informe::nombre_base(&self.equipo, &informe::marca(ahora));
+        let destinos = self.destinos.clone();
+        let (emisor, receptor) = mpsc::channel();
+        let lanzado = std::thread::Builder::new()
+            .name("escribir-informe".into())
+            .spawn(move || {
+                let _ = emisor.send(jomar_core::informe::escribir(&destinos, &base, &ficheros));
+            });
+        match lanzado {
+            Ok(_) => {
+                self.escritura = Some((receptor, informe.sondas_con_error().len()));
+                self.exportacion = Exportacion::Escribiendo;
+            }
+            Err(error) => {
+                self.exportacion =
+                    Exportacion::Fallida(format!("no se pudo iniciar la escritura: {error}"));
+            }
+        }
+    }
+
+    fn recoger_escritura(&mut self) {
+        let Some((receptor, sondas_con_error)) = &self.escritura else {
+            self.exportacion = Exportacion::Fallida("se ha perdido la escritura en curso".into());
+            return;
+        };
+        let resultado = match receptor.try_recv() {
+            Ok(resultado) => resultado.map_err(|error| error.to_string()),
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => {
+                Err("el hilo que escribía el informe ha terminado sin avisar".to_owned())
+            }
+        };
+        let sondas_con_error = *sondas_con_error;
+        self.escritura = None;
+        match resultado {
+            Ok(escrito) => {
+                diagnostico::anotar(format!(
+                    "exportar: informe en {}",
+                    escrito.carpeta.display()
+                ));
+                self.avisar(format!("Informe guardado en {}", escrito.carpeta.display()));
+                self.exportacion = Exportacion::Hecha(InformeGuardado {
+                    escrito,
+                    sondas_con_error,
+                });
+            }
+            Err(motivo) => {
+                diagnostico::anotar(format!("exportar: {motivo}"));
+                self.avisar("No se ha podido guardar el informe");
+                self.exportacion = Exportacion::Fallida(motivo);
+            }
+        }
+    }
+
+    /// Abre en el Explorador la carpeta del último informe, sin cerrar la
+    /// herramienta.
+    fn abrir_carpeta_del_informe(&mut self) {
+        let Exportacion::Hecha(hecho) = &self.exportacion else {
+            self.avisar("Todavía no hay ningún informe: pulsa e para generarlo");
+            return;
+        };
+        if let Err(error) = (self.abrir_carpeta)(&hecho.escrito.carpeta) {
+            self.avisar(format!("No se ha podido abrir la carpeta: {error}"));
+        }
     }
 
     /// Encola todas las sondas. Se van resolviendo en segundo plano.
@@ -516,7 +716,8 @@ impl App {
                 self.seccion = Seccion::TODAS[indice];
             }
             KeyCode::Char('r') => self.refrescar_seccion(),
-            KeyCode::Char('e') => self.avisar("Exportar: aún no disponible en esta versión"),
+            KeyCode::Char('e') => self.exportar(),
+            KeyCode::Char('o') => self.abrir_carpeta_del_informe(),
             KeyCode::Char('a') => self.relanzar_como_admin(),
             KeyCode::Char('w') => self.abrir_en_windows_terminal(),
             _ => return false,
@@ -548,6 +749,10 @@ impl App {
         }
         if self.seccion == Seccion::Procesos {
             self.tecla_procesos(codigo);
+            return;
+        }
+        if self.seccion == Seccion::Exportar && codigo == KeyCode::Enter {
+            self.exportar();
             return;
         }
         if self.seccion == Seccion::Software && codigo == KeyCode::Char('/') {
@@ -1397,6 +1602,42 @@ pub(crate) mod pruebas {
         app_con_sondas(Vec::new())
     }
 
+    /// Carpeta temporal propia de un test; se borra al soltarla.
+    pub(crate) struct CarpetaTemporal(pub PathBuf);
+
+    impl CarpetaTemporal {
+        pub(crate) fn nueva() -> Self {
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static CONTADOR: AtomicU32 = AtomicU32::new(0);
+            let ruta = std::env::temp_dir().join(format!(
+                "jomar-diag-test-{}-{}",
+                std::process::id(),
+                CONTADOR.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&ruta).expect("carpeta temporal");
+            Self(ruta)
+        }
+    }
+
+    impl Drop for CarpetaTemporal {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Hace avanzar la exportación hasta que termina, bien o mal.
+    pub(crate) fn esperar_exportacion(app: &mut App) {
+        let limite = Instant::now() + Duration::from_secs(20);
+        while matches!(
+            app.exportacion,
+            Exportacion::Recogiendo | Exportacion::Escribiendo
+        ) {
+            assert!(Instant::now() < limite, "la exportación no termina");
+            app.tic();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn pulsar(app: &mut App, codigo: KeyCode) {
         app.tecla(KeyEvent::new(codigo, KeyModifiers::NONE));
     }
@@ -1538,6 +1779,165 @@ pub(crate) mod pruebas {
         app.seccion = Seccion::Hardware;
         pulsar(&mut app, KeyCode::Char('/'));
         assert!(!app.editando_filtro());
+    }
+
+    #[test]
+    fn la_tecla_e_genera_los_dos_ficheros_sin_bloquear() {
+        let temporal = CarpetaTemporal::nueva();
+        let destino = temporal.0.join("informes");
+        let (mut app, _rx) = app_de_ejemplo();
+        app.equipo = "PC: ventas".into();
+        app.destinos = vec![destino.clone(), temporal.0.join("actual")];
+
+        pulsar(&mut app, KeyCode::Char('e'));
+        // La tecla vuelve enseguida: solo cambia de sección y de estado.
+        assert_eq!(app.seccion, Seccion::Exportar);
+        assert_eq!(app.exportacion, Exportacion::Recogiendo);
+        // Mientras tanto la interfaz sigue atendiendo teclas.
+        pulsar(&mut app, KeyCode::Char('e'));
+        assert_eq!(app.aviso(), Some("Ya se está generando el informe"));
+
+        esperar_exportacion(&mut app);
+        let Exportacion::Hecha(hecho) = &app.exportacion else {
+            panic!("{:?}", app.exportacion);
+        };
+        assert_eq!(hecho.escrito.carpeta, destino);
+        assert_eq!(hecho.escrito.motivo_alternativa, None);
+        assert_eq!(hecho.sondas_con_error, 0);
+        // Dos ficheros con el mismo nombre base, sin caracteres no válidos.
+        let nombres: Vec<String> = hecho
+            .escrito
+            .ficheros
+            .iter()
+            .map(|f| {
+                f.file_name()
+                    .expect("nombre")
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(nombres.len(), 2);
+        let base = nombres[0].strip_suffix(".txt").expect("txt");
+        assert_eq!(nombres[1], format!("{base}.json"));
+        assert!(base.starts_with("PC__ventas_20"), "{base}");
+        assert_eq!(base.len(), "PC__ventas_".len() + 15, "{base}");
+        assert!(hecho.escrito.ficheros.iter().all(|f| f.is_file()));
+        assert!(
+            app.aviso()
+                .is_some_and(|aviso| aviso.starts_with("Informe guardado en "))
+        );
+        // No se usó la alternativa.
+        assert!(!temporal.0.join("actual").exists());
+    }
+
+    #[test]
+    fn si_no_se_puede_escribir_junto_al_exe_usa_la_alternativa_y_avisa() {
+        let temporal = CarpetaTemporal::nueva();
+        // Un fichero donde iría la carpeta: como un pen protegido.
+        let pen = temporal.0.join("pen");
+        std::fs::write(&pen, b"x").expect("bloqueo");
+        let actual = temporal.0.join("actual");
+        let (mut app, _rx) = app_de_ejemplo();
+        app.destinos = vec![pen.join("informes"), actual.clone()];
+        app.exportar();
+        esperar_exportacion(&mut app);
+        let Exportacion::Hecha(hecho) = &app.exportacion else {
+            panic!("{:?}", app.exportacion);
+        };
+        assert_eq!(hecho.escrito.carpeta, actual);
+        assert!(hecho.escrito.motivo_alternativa.is_some());
+        // El aviso da la ruta final.
+        assert_eq!(
+            app.aviso(),
+            Some(format!("Informe guardado en {}", actual.display()).as_str())
+        );
+
+        // Sin ningún sitio donde escribir, se dice y la aplicación sigue.
+        app.destinos = vec![pen.join("a")];
+        app.exportar();
+        esperar_exportacion(&mut app);
+        assert!(
+            matches!(&app.exportacion, Exportacion::Fallida(m) if m.contains("no se pudo escribir")),
+            "{:?}",
+            app.exportacion
+        );
+        assert!(!app.salir);
+        app.destinos.clear();
+        app.exportar();
+        esperar_exportacion(&mut app);
+        assert!(matches!(app.exportacion, Exportacion::Fallida(_)));
+    }
+
+    #[test]
+    fn exportar_lanza_las_sondas_que_faltan_y_cuenta_las_que_fallan() {
+        let temporal = CarpetaTemporal::nueva();
+        let mut sondas = sondas_de_ejemplo();
+        sondas.retain(|s| s.id() != id::TAREAS);
+        sondas.push(Arc::new(SondaFija {
+            id: id::TAREAS,
+            respuesta: Err(ErrorSonda::Fallo("WMI no responde".into())),
+        }));
+        // Ninguna sonda se ha lanzado todavía.
+        let (mut app, _rx) = app_con_sondas(sondas);
+        app.destinos = vec![temporal.0.clone()];
+        let antes = app.progreso_sondas();
+        assert_eq!(antes.terminadas, 0);
+        assert_eq!(antes.total, app.ids_sondas().len());
+
+        // Enter dentro de la sección Exportar hace lo mismo que «e».
+        app.seccion = Seccion::Exportar;
+        app.foco = Foco::Contenido;
+        pulsar(&mut app, KeyCode::Enter);
+        esperar_exportacion(&mut app);
+
+        let despues = app.progreso_sondas();
+        assert_eq!(despues.terminadas, despues.total);
+        assert!(despues.en_curso.is_empty());
+        let Exportacion::Hecha(hecho) = &app.exportacion else {
+            panic!("{:?}", app.exportacion);
+        };
+        assert_eq!(hecho.sondas_con_error, 1);
+        let json = std::fs::read_to_string(&hecho.escrito.ficheros[1]).expect("json");
+        let informe: crate::informe::Informe = serde_json::from_str(&json).expect("informe");
+        assert_eq!(informe.sondas_con_error(), ["tareas"]);
+    }
+
+    #[test]
+    fn la_tecla_o_abre_la_carpeta_del_informe_sin_cerrar() {
+        use std::sync::Mutex;
+        static ABIERTAS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+        fn anotar(carpeta: &Path) -> Result<(), ErrorSonda> {
+            ABIERTAS
+                .lock()
+                .expect("cerrojo")
+                .push(carpeta.to_path_buf());
+            Ok(())
+        }
+        fn fallar(_carpeta: &Path) -> Result<(), ErrorSonda> {
+            Err(ErrorSonda::Fallo("sin Explorador".into()))
+        }
+
+        let temporal = CarpetaTemporal::nueva();
+        let (mut app, _rx) = app_de_ejemplo();
+        app.destinos = vec![temporal.0.clone()];
+        app.abrir_carpeta = anotar;
+        // Sin informe no hay nada que abrir.
+        pulsar(&mut app, KeyCode::Char('o'));
+        assert!(ABIERTAS.lock().expect("cerrojo").is_empty());
+        assert!(app.aviso().is_some_and(|a| a.contains("pulsa e")));
+
+        app.exportar();
+        esperar_exportacion(&mut app);
+        pulsar(&mut app, KeyCode::Char('o'));
+        assert_eq!(
+            *ABIERTAS.lock().expect("cerrojo"),
+            std::slice::from_ref(&temporal.0)
+        );
+        assert!(!app.salir);
+
+        app.abrir_carpeta = fallar;
+        pulsar(&mut app, KeyCode::Char('o'));
+        assert!(app.aviso().is_some_and(|a| a.contains("sin Explorador")));
     }
 
     #[test]
