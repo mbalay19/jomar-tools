@@ -8,7 +8,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::format;
-use crate::types::Antivirus;
+use std::net::Ipv4Addr;
+
+use crate::types::{Antivirus, ConfigRed};
 
 /// Umbral de uso de RAM a partir del cual se avisa (%).
 pub const UMBRAL_RAM_PCT: f64 = 90.0;
@@ -61,6 +63,8 @@ pub struct EntradaAlertas {
     /// Antivirus de terceros registrados pero desactivados; véase
     /// [`antivirus_residuales`].
     pub antivirus_residuales: Vec<String>,
+    /// Redes locales con direcciones públicas; véase [`redes_publicas`].
+    pub redes_publicas: Vec<String>,
 }
 
 /// Antivirus de terceros que siguen registrados en el Centro de seguridad
@@ -87,6 +91,62 @@ pub fn texto_antivirus_residuales(nombres: &[String]) -> String {
         "Antivirus de terceros registrado pero desactivado: posibles restos de una \
          instalación anterior ({})",
         nombres.join(", ")
+    )
+}
+
+/// `true` si la dirección es de uso interno: los rangos privados
+/// (10/8, 172.16/12 y 192.168/16), el compartido de los operadores
+/// (100.64/10), las direcciones automáticas (169.254/16) y el propio equipo.
+fn de_uso_interno(ip: Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    ip.is_private()
+        || ip.is_link_local()
+        || ip.is_loopback()
+        || (a == 100 && (64..128).contains(&b))
+}
+
+/// Redes locales (en notación `red/prefijo`) que usan direcciones públicas.
+///
+/// Solo se miran los adaptadores con puerta de enlace, que son los que
+/// están en una red de verdad. Usar en casa direcciones que en Internet
+/// pertenecen a otro impide llegar a sus dueños legítimos y complica
+/// cualquier VPN.
+pub fn redes_publicas(adaptadores: &[ConfigRed]) -> Vec<String> {
+    let mut redes = Vec::new();
+    for adaptador in adaptadores.iter().filter(|a| !a.puertas_enlace.is_empty()) {
+        for (indice, ip) in adaptador.ips.iter().enumerate() {
+            let Ok(ip) = ip.parse::<Ipv4Addr>() else {
+                continue;
+            };
+            if de_uso_interno(ip) {
+                continue;
+            }
+            let mascara = adaptador
+                .mascaras
+                .get(indice)
+                .and_then(|m| m.parse::<Ipv4Addr>().ok())
+                .map(u32::from);
+            let red = match mascara {
+                Some(mascara) => format!(
+                    "{}/{}",
+                    Ipv4Addr::from(u32::from(ip) & mascara),
+                    mascara.count_ones()
+                ),
+                None => ip.to_string(),
+            };
+            if !redes.contains(&red) {
+                redes.push(red);
+            }
+        }
+    }
+    redes
+}
+
+/// Texto de la alerta de redes locales con direcciones públicas.
+pub fn texto_redes_publicas(redes: &[String]) -> String {
+    format!(
+        "La red local usa direcciones públicas ({}): conviene migrar a un rango privado",
+        redes.join(", ")
     )
 }
 
@@ -162,6 +222,9 @@ pub fn evaluar(e: &EntradaAlertas) -> Vec<Alerta> {
     {
         añadir(Gravedad::Aviso, format!("{n} dispositivo(s) con error"));
     }
+    if !e.redes_publicas.is_empty() {
+        añadir(Gravedad::Aviso, texto_redes_publicas(&e.redes_publicas));
+    }
     if !e.antivirus_residuales.is_empty() {
         añadir(
             Gravedad::Aviso,
@@ -185,6 +248,89 @@ mod tests {
             activado,
             actualizado: true,
         }
+    }
+
+    fn adaptador(ips: &[&str], mascaras: &[&str], puertas: &[&str]) -> ConfigRed {
+        let lista = |valores: &[&str]| valores.iter().map(|v| (*v).to_owned()).collect();
+        ConfigRed {
+            adaptador: "Ethernet".into(),
+            mac: String::new(),
+            dhcp: Some(true),
+            servidor_dhcp: String::new(),
+            ips: lista(ips),
+            puertas_enlace: lista(puertas),
+            dns: Vec::new(),
+            sufijo_dns: String::new(),
+            mascaras: lista(mascaras),
+        }
+    }
+
+    #[test]
+    fn una_red_local_con_direcciones_publicas_genera_alerta() {
+        let adaptadores = [adaptador(
+            &["203.0.1.33", "fe80::1"],
+            &["255.255.255.0", "64"],
+            &["203.0.1.1"],
+        )];
+        let redes = redes_publicas(&adaptadores);
+        assert_eq!(redes, ["203.0.1.0/24"]);
+        let alertas = evaluar(&EntradaAlertas {
+            redes_publicas: redes,
+            ..Default::default()
+        });
+        assert_eq!(
+            alertas,
+            [Alerta {
+                gravedad: Gravedad::Aviso,
+                texto: "La red local usa direcciones públicas (203.0.1.0/24): conviene migrar \
+                        a un rango privado"
+                    .into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn los_rangos_de_uso_interno_no_generan_alerta() {
+        for ip in [
+            "10.0.0.5",
+            "10.255.255.254",
+            "172.16.0.1",
+            "172.31.255.254",
+            "192.168.1.33",
+            "100.64.0.1",
+            "100.127.255.254",
+            "169.254.10.20",
+            "127.0.0.1",
+        ] {
+            let adaptadores = [adaptador(&[ip], &["255.255.255.0"], &["10.0.0.1"])];
+            assert!(redes_publicas(&adaptadores).is_empty(), "{ip}");
+        }
+        // Justo fuera de cada rango sí.
+        for (ip, red) in [
+            ("11.0.0.5", "11.0.0.0/24"),
+            ("172.32.0.1", "172.32.0.0/24"),
+            ("172.15.0.1", "172.15.0.0/24"),
+            ("192.169.1.1", "192.169.1.0/24"),
+            ("100.128.0.1", "100.128.0.0/24"),
+            ("100.63.0.1", "100.63.0.0/24"),
+        ] {
+            let adaptadores = [adaptador(&[ip], &["255.255.255.0"], &["1.1.1.1"])];
+            assert_eq!(redes_publicas(&adaptadores), [red], "{ip}");
+        }
+    }
+
+    #[test]
+    fn redes_publicas_solo_con_puerta_de_enlace_y_sin_repetir() {
+        // Un túnel sin puerta de enlace no es la red local.
+        assert!(redes_publicas(&[adaptador(&["8.8.4.4"], &["255.255.255.0"], &[])]).is_empty());
+        // Otras máscaras, y dos adaptadores en la misma red.
+        let adaptadores = [
+            adaptador(&["203.0.1.33"], &["255.255.254.0"], &["203.0.1.1"]),
+            adaptador(&["203.0.0.7"], &["255.255.254.0"], &["203.0.1.1"]),
+            adaptador(&["203.0.5.9"], &[], &["203.0.5.1"]),
+        ];
+        assert_eq!(redes_publicas(&adaptadores), ["203.0.0.0/23", "203.0.5.9"]);
+        assert!(redes_publicas(&[]).is_empty());
     }
 
     #[test]

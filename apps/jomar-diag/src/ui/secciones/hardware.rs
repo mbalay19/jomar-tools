@@ -1,5 +1,7 @@
 use jomar_core::format;
-use jomar_core::types::{Bateria, DispositivoConError, Hardware, Impresora, MemoriaFisica, Video};
+use jomar_core::types::{
+    Bateria, DispositivoConError, Hardware, Impresora, MemoriaFisica, ModuloRam, Video,
+};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
@@ -153,11 +155,27 @@ fn equipo(h: &Hardware, lineas: &mut Vec<Line<'static>>) {
     }
 }
 
+/// Velocidad, fabricante y referencia de un módulo, para describirlo.
+fn rasgos_de_modulo(modulo: &ModuloRam) -> (String, String) {
+    let velocidad = modulo
+        .velocidad_mhz
+        .map(|v| format!("{v} MHz"))
+        .unwrap_or_default();
+    (
+        unir(&[&modulo.tipo, &modulo.formato, &velocidad]),
+        unir(&[&modulo.fabricante, &modulo.referencia]),
+    )
+}
+
 fn memoria(m: &MemoriaFisica, lineas: &mut Vec<Line<'static>>) {
     if m.modulos.is_empty() {
         lineas.push(piezas::texto_tenue(
             "Windows no informa de los módulos (habitual en máquinas virtuales).",
         ));
+        return;
+    }
+    if m.soldada() {
+        memoria_soldada(m, lineas);
         return;
     }
     let mut resumen = format!(
@@ -173,18 +191,14 @@ fn memoria(m: &MemoriaFisica, lineas: &mut Vec<Line<'static>>) {
     }
     lineas.push(Line::raw(resumen));
     for modulo in &m.modulos {
-        let velocidad = modulo
-            .velocidad_mhz
-            .map(|v| format!("{v} MHz"))
-            .unwrap_or_default();
+        let (tipo, origen) = rasgos_de_modulo(modulo);
         lineas.push(Line::from(vec![
             Span::styled(format!("{:<22} ", modulo.ranura), tema::negrita()),
             Span::raw(format!("{:>7}  ", format::bytes(modulo.capacidad))),
-            Span::raw(unir(&[&modulo.tipo, &modulo.formato, &velocidad])),
+            Span::raw(tipo),
         ]));
         let detalle = unir(&[
-            &modulo.fabricante,
-            &modulo.referencia,
+            &origen,
             &if modulo.serie.is_empty() {
                 String::new()
             } else {
@@ -194,6 +208,45 @@ fn memoria(m: &MemoriaFisica, lineas: &mut Vec<Line<'static>>) {
         if !detalle.is_empty() {
             lineas.push(piezas::texto_tenue(format!("  {detalle}")));
         }
+    }
+}
+
+/// Memoria soldada: no hay ranuras que contar ni nada que ampliar, y los
+/// chips iguales (que Windows lista uno a uno, todos en la misma «ranura»)
+/// se agrupan en una línea.
+fn memoria_soldada(m: &MemoriaFisica, lineas: &mut Vec<Line<'static>>) {
+    lineas.push(Line::from(vec![
+        Span::raw(format!("{}  ", format::bytes(m.instalada()))),
+        Span::styled("memoria soldada a la placa: no ampliable", tema::aviso()),
+    ]));
+    let mut grupos: Vec<(usize, u64, String, String)> = Vec::new();
+    for modulo in &m.modulos {
+        let (tipo, origen) = rasgos_de_modulo(modulo);
+        match grupos
+            .iter_mut()
+            .find(|g| g.1 == modulo.capacidad && g.2 == tipo && g.3 == origen)
+        {
+            Some(grupo) => grupo.0 += 1,
+            None => grupos.push((1, modulo.capacidad, tipo, origen)),
+        }
+    }
+    let por = simbolos::actual().por;
+    for (cuantos, capacidad, tipo, origen) in grupos {
+        lineas.push(Line::from(vec![
+            Span::styled(
+                format!("{cuantos} {por} {}  ", format::bytes(capacidad)),
+                tema::negrita(),
+            ),
+            Span::raw(tipo),
+            Span::styled(
+                if origen.is_empty() {
+                    String::new()
+                } else {
+                    format!("  {origen}")
+                },
+                tema::tenue(),
+            ),
+        ]));
     }
 }
 
@@ -317,9 +370,19 @@ fn impresoras(lista: &[Impresora], lineas: &mut Vec<Line<'static>>) {
             tramos.push(Span::styled("  sin conexión", tema::aviso()));
         }
         lineas.push(Line::from(tramos));
-        let mut rasgos = vec![format!("puerto {}", i.puerto)];
+        let mut rasgos = Vec::new();
         if i.en_red {
-            rasgos.push("de red".into());
+            // «en red: TCP/IP 192.168.1.50», o solo el tipo si no hay IP.
+            rasgos.push(format!(
+                "en red: {}",
+                unir_con_espacio(&i.conexion, &i.direccion)
+            ));
+        } else if !i.conexion.is_empty() {
+            rasgos.push(i.conexion.clone());
+        }
+        // El puerto solo aporta si no es la propia dirección.
+        if !i.puerto.is_empty() && i.puerto != i.direccion {
+            rasgos.push(format!("puerto {}", i.puerto));
         }
         if i.compartida {
             rasgos.push("compartida".into());
@@ -329,6 +392,14 @@ fn impresoras(lista: &[Impresora], lineas: &mut Vec<Line<'static>>) {
         }
         lineas.push(piezas::texto_tenue(format!("  {}", rasgos.join(" · "))));
     }
+}
+
+fn unir_con_espacio(a: &str, b: &str) -> String {
+    [a, b]
+        .into_iter()
+        .filter(|parte| !parte.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn dispositivos(lista: &[DispositivoConError], lineas: &mut Vec<Line<'static>>) {

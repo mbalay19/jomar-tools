@@ -162,6 +162,22 @@ pub struct UsuarioLocal {
     pub contrasena_dias: u32,
     pub contrasena_caduca: bool,
     pub contrasena_obligatoria: bool,
+    /// Último uso del perfil de la cuenta (`AAAA-MM-DD HH:MM`, hora local),
+    /// si tiene perfil en disco.
+    #[serde(default)]
+    pub ultimo_uso_perfil: Option<String>,
+}
+
+impl UsuarioLocal {
+    /// Días desde el último cambio de contraseña, si el dato merece
+    /// confianza. Windows da 0 cuando no lo sabe (cuentas integradas que
+    /// nunca han tenido contraseña, cuentas vinculadas a una cuenta de
+    /// Microsoft): un 0 solo se cree en una cuenta activa con inicios de
+    /// sesión locales registrados.
+    pub fn contrasena_dias_fiable(&self) -> Option<u32> {
+        (self.contrasena_dias > 0 || (self.activo && self.ultimo_inicio.is_some()))
+            .then_some(self.contrasena_dias)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -281,6 +297,10 @@ pub struct ConfigRed {
     pub puertas_enlace: Vec<String>,
     pub dns: Vec<String>,
     pub sufijo_dns: String,
+    /// Máscara de cada dirección de `ips`, en el mismo orden: notación de
+    /// puntos para IPv4 y longitud de prefijo para IPv6.
+    #[serde(default)]
+    pub mascaras: Vec<String>,
 }
 
 /// Adaptador Wi-Fi.
@@ -434,6 +454,29 @@ pub struct FiabilidadDisco {
     pub horas_encendido: Option<u64>,
     pub errores_lectura: Option<u64>,
     pub errores_escritura: Option<u64>,
+    /// Errores de integridad del soporte (lo informan los discos NVMe).
+    #[serde(default)]
+    pub errores_medio: Option<u64>,
+    /// Apagados sin aviso previo al disco (cortes de corriente).
+    #[serde(default)]
+    pub apagados_bruscos: Option<u64>,
+    /// Falta el desgaste o las horas y Windows ha denegado la consulta que
+    /// podría darlos: como administrador quizá aparezcan.
+    #[serde(default)]
+    pub falta_por_admin: bool,
+}
+
+impl FiabilidadDisco {
+    /// `true` si el disco no ha informado de ningún contador.
+    pub fn sin_datos(&self) -> bool {
+        self.temperatura_c.is_none()
+            && self.desgaste_pct.is_none()
+            && self.horas_encendido.is_none()
+            && self.errores_lectura.is_none()
+            && self.errores_escritura.is_none()
+            && self.errores_medio.is_none()
+            && self.apagados_bruscos.is_none()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -516,6 +559,17 @@ impl MemoriaFisica {
         self.modulos.iter().map(|m| m.capacidad).sum()
     }
 
+    /// `true` si la memoria va soldada a la placa (LPDDR, o módulos que se
+    /// declaran soldados): no se puede ampliar, y los datos de ranuras y
+    /// de máximo que da la placa no significan nada.
+    pub fn soldada(&self) -> bool {
+        !self.modulos.is_empty()
+            && self
+                .modulos
+                .iter()
+                .all(|m| m.tipo.starts_with("LPDDR") || m.formato == "soldada")
+    }
+
     /// Ranuras libres, si se conoce el total. En muchos portátiles con la
     /// memoria soldada el dato de la placa no es fiable y sale 0.
     pub fn ranuras_libres(&self) -> Option<u32> {
@@ -584,6 +638,12 @@ pub struct Impresora {
     pub en_red: bool,
     pub compartida: bool,
     pub sin_conexion: bool,
+    /// Cómo se conecta: «TCP/IP», «WSD», «IPP», «USB»…
+    #[serde(default)]
+    pub conexion: String,
+    /// Dirección IP o nombre de la impresora en la red, si se conoce.
+    #[serde(default)]
+    pub direccion: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -931,6 +991,77 @@ mod tests {
                 tipo: TipoElevacion::Desconocido
             }
         );
+    }
+
+    #[test]
+    fn memoria_soldada() {
+        let modulo = |tipo: &str, formato: &str| ModuloRam {
+            ranura: "DIMM 0".into(),
+            capacidad: 4 << 30,
+            velocidad_mhz: Some(6400),
+            tipo: tipo.into(),
+            formato: formato.into(),
+            fabricante: String::new(),
+            referencia: String::new(),
+            serie: String::new(),
+        };
+        let memoria = |modulos| MemoriaFisica {
+            ranuras: Some(4),
+            maximo: Some(64 << 30),
+            modulos,
+        };
+        assert!(memoria(vec![modulo("LPDDR5", ""), modulo("LPDDR5", "")]).soldada());
+        assert!(memoria(vec![modulo("LPDDR4", "")]).soldada());
+        assert!(memoria(vec![modulo("DDR4", "soldada")]).soldada());
+        assert!(!memoria(vec![modulo("DDR4", "SODIMM")]).soldada());
+        // Un portátil con memoria soldada y además una ranura: es ampliable.
+        assert!(!memoria(vec![modulo("LPDDR5", ""), modulo("DDR5", "SODIMM")]).soldada());
+        assert!(!memoria(Vec::new()).soldada());
+    }
+
+    #[test]
+    fn contrasena_sin_dato_real_y_contadores_vacios() {
+        let usuario = |activo, ultimo_inicio, contrasena_dias| UsuarioLocal {
+            nombre: "u".into(),
+            nombre_completo: String::new(),
+            comentario: String::new(),
+            activo,
+            bloqueado: false,
+            administrador: false,
+            ultimo_inicio,
+            contrasena_dias,
+            contrasena_caduca: true,
+            contrasena_obligatoria: true,
+            ultimo_uso_perfil: None,
+        };
+        // Cuenta integrada desactivada: el 0 no es un dato.
+        assert_eq!(usuario(false, None, 0).contrasena_dias_fiable(), None);
+        // Cuenta vinculada a Microsoft: activa, pero sin inicio local.
+        assert_eq!(usuario(true, None, 0).contrasena_dias_fiable(), None);
+        // Cambiada hoy de verdad.
+        assert_eq!(
+            usuario(true, Some(1_796_000_000), 0).contrasena_dias_fiable(),
+            Some(0)
+        );
+        assert_eq!(
+            usuario(false, None, 900).contrasena_dias_fiable(),
+            Some(900)
+        );
+
+        let mut contadores = FiabilidadDisco {
+            id: "0".into(),
+            temperatura_c: None,
+            desgaste_pct: None,
+            horas_encendido: None,
+            errores_lectura: None,
+            errores_escritura: None,
+            errores_medio: None,
+            apagados_bruscos: None,
+            falta_por_admin: false,
+        };
+        assert!(contadores.sin_datos());
+        contadores.errores_medio = Some(0);
+        assert!(!contadores.sin_datos());
     }
 
     #[test]

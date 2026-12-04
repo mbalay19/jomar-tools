@@ -161,6 +161,9 @@ pub fn entrada_alertas(app: &App, vivo: &Instantanea) -> EntradaAlertas {
         entrada.dispositivos_con_error =
             Some(dispositivos.iter().filter(|d| d.es_averia()).count());
     }
+    if let Some(Datos::ConfigRed(adaptadores)) = app.datos(id::CONFIG_RED).as_deref() {
+        entrada.redes_publicas = alerts::redes_publicas(adaptadores);
+    }
     if let Some(Datos::Bitlocker(volumenes)) = app.datos(id::BITLOCKER).as_deref() {
         entrada.bitlocker_apagado = volumenes
             .iter()

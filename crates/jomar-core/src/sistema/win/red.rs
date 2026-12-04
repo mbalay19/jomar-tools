@@ -51,7 +51,7 @@ pub fn config_red() -> Result<Vec<ConfigRed>, ErrorSonda> {
     let filas = wmi::consultar(
         wmi::CIMV2,
         "SELECT Description, MACAddress, DHCPEnabled, DHCPServer, IPAddress, \
-         DefaultIPGateway, DNSServerSearchOrder, DNSDomain \
+         DefaultIPGateway, DNSServerSearchOrder, DNSDomain, IPSubnet \
          FROM Win32_NetworkAdapterConfiguration WHERE IPEnabled = TRUE",
     )?;
     Ok(filas
@@ -65,6 +65,7 @@ pub fn config_red() -> Result<Vec<ConfigRed>, ErrorSonda> {
             puertas_enlace: wmi::textos(f, "DefaultIPGateway"),
             dns: wmi::textos(f, "DNSServerSearchOrder"),
             sufijo_dns: wmi::texto(f, "DNSDomain").unwrap_or_default(),
+            mascaras: wmi::textos(f, "IPSubnet"),
         })
         .collect())
 }

@@ -273,6 +273,7 @@ pub fn de_seccion(seccion: Seccion) -> &'static [&'static str] {
             id::BITLOCKER,
             id::DISCOS_FISICOS,
             id::DISPOSITIVOS,
+            id::CONFIG_RED,
         ],
         Seccion::Discos => &[id::DISCOS_FISICOS, id::FIABILIDAD_DISCOS],
         Seccion::Red => &[

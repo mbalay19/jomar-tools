@@ -5,7 +5,7 @@ use ratatui::text::{Line, Span};
 
 use crate::app::{App, Seccion};
 use crate::sondas::{Datos, id};
-use crate::ui::{piezas, tema};
+use crate::ui::{piezas, simbolos, tema};
 
 pub fn dibujar(frame: &mut Frame, area: Rect, app: &mut App) {
     let ancho = area.width;
@@ -127,10 +127,19 @@ fn usuarios_locales(lista: &[UsuarioLocal], lineas: &mut Vec<Line<'static>>) {
         } else {
             ("desactivada", tema::tenue())
         };
-        let ultimo = u
-            .ultimo_inicio
-            .map_or_else(|| "nunca".to_owned(), piezas::fecha_local);
-        let mut contrasena = format!("hace {} días", u.contrasena_dias);
+        // Windows no anota los inicios de las cuentas vinculadas a una
+        // cuenta de Microsoft: para esas vale el último uso del perfil. Sin
+        // ninguno de los dos datos no se afirma «nunca»: no se sabe.
+        let raya = simbolos::actual().raya;
+        let ultimo = match (u.ultimo_inicio, &u.ultimo_uso_perfil) {
+            (Some(inicio), _) => piezas::fecha_local(inicio),
+            (None, Some(perfil)) => perfil.clone(),
+            (None, None) => raya.to_owned(),
+        };
+        let mut contrasena = match u.contrasena_dias_fiable() {
+            Some(dias) => format!("hace {dias} días"),
+            None => raya.to_owned(),
+        };
         if !u.contrasena_caduca {
             contrasena.push_str(" · no caduca");
         }

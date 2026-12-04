@@ -177,12 +177,28 @@ pub fn usuarios_locales() -> Result<Vec<UsuarioLocal>, ErrorSonda> {
                         contrasena_dias: u.usri2_password_age / SEGUNDOS_POR_DIA,
                         contrasena_caduca: !marcas.contains(UF_DONT_EXPIRE_PASSWD),
                         contrasena_obligatoria: !marcas.contains(UF_PASSWD_NOTREQD),
+                        ultimo_uso_perfil: None,
                     }
                 });
             }
         }
         if codigo != ERROR_MORE_DATA.0 {
             break;
+        }
+    }
+    // Windows no anota el último inicio de las cuentas vinculadas a una
+    // cuenta de Microsoft: para esas queda el último uso de su perfil.
+    if let Ok(perfiles) = perfiles() {
+        let equipo = std::env::var("COMPUTERNAME").unwrap_or_default();
+        for usuario in &mut usuarios {
+            usuario.ultimo_uso_perfil = perfiles
+                .iter()
+                .find(|perfil| {
+                    perfil.cuenta.as_deref().is_some_and(|cuenta| {
+                        decodificar::es_cuenta_local(cuenta, &equipo, &usuario.nombre)
+                    })
+                })
+                .and_then(|perfil| perfil.ultimo_uso.clone());
         }
     }
     usuarios.sort_by_key(|u| u.nombre.to_lowercase());

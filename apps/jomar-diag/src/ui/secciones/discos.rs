@@ -179,26 +179,46 @@ fn linea_fiabilidad(f: &FiabilidadDisco) -> Line<'static> {
             tema::tenue(),
         ));
     }
-    let errores = f.errores_lectura.unwrap_or(0) + f.errores_escritura.unwrap_or(0);
-    if f.errores_lectura.is_some() || f.errores_escritura.is_some() {
+    // Errores: los NVMe dan un único contador; el resto, lectura y escritura.
+    let errores = match (f.errores_medio, f.errores_lectura, f.errores_escritura) {
+        (Some(medio), _, _) => Some((medio, format!("errores del soporte: {medio}"))),
+        (None, None, None) => None,
+        (None, lectura, escritura) => {
+            let (lectura, escritura) = (lectura.unwrap_or(0), escritura.unwrap_or(0));
+            Some((
+                lectura + escritura,
+                format!("errores de lectura/escritura: {lectura}/{escritura}"),
+            ))
+        }
+    };
+    if let Some((total, texto)) = errores {
         separar(&mut tramos);
-        let estilo = if errores > 0 {
+        let estilo = if total > 0 {
             tema::aviso()
         } else {
             tema::tenue()
         };
+        tramos.push(Span::styled(texto, estilo));
+    }
+    if let Some(apagados) = f.apagados_bruscos {
+        separar(&mut tramos);
         tramos.push(Span::styled(
-            format!(
-                "errores de lectura/escritura: {}/{}",
-                f.errores_lectura.unwrap_or(0),
-                f.errores_escritura.unwrap_or(0)
-            ),
-            estilo,
+            format!("apagados bruscos: {apagados}"),
+            tema::tenue(),
         ));
     }
-    if tramos.len() == 1 {
+    if f.falta_por_admin {
+        // Algo ha llegado sin elevar, pero no todo.
+        let texto = if f.sin_datos() {
+            "temperatura, desgaste y horas: requiere administrador"
+        } else {
+            "desgaste y horas: requiere administrador"
+        };
+        separar(&mut tramos);
+        tramos.push(Span::styled(texto, tema::aviso()));
+    } else if f.sin_datos() {
         tramos.push(Span::styled(
-            "el disco no ofrece contadores de fiabilidad",
+            "el disco no informa de estos contadores (temperatura, desgaste, horas)",
             tema::tenue(),
         ));
     }

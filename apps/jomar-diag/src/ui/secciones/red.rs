@@ -1,3 +1,4 @@
+use jomar_core::alerts;
 use jomar_core::format;
 use jomar_core::pool::Estado;
 use jomar_core::types::{ConfigRed, Proxy, PuertoEscucha, UnidadRed, Wifi};
@@ -175,6 +176,18 @@ fn lineas_config(adaptadores: &[ConfigRed], lineas: &mut Vec<Line<'static>>) {
         if !a.sufijo_dns.is_empty() {
             lineas.push(piezas::dato("  Sufijo DNS", a.sufijo_dns.clone()));
         }
+    }
+    let publicas = alerts::redes_publicas(adaptadores);
+    if !publicas.is_empty() {
+        lineas.push(Line::raw(""));
+        lineas.push(Line::from(Span::styled(
+            format!(
+                "{} {}.",
+                simbolos::actual().alerta_aviso,
+                alerts::texto_redes_publicas(&publicas)
+            ),
+            tema::aviso(),
+        )));
     }
 }
 

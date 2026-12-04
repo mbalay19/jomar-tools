@@ -539,9 +539,20 @@ pub fn origen_inicio(ubicacion: &str) -> &'static str {
     }
 }
 
-/// `true` si la tarea programada es de las que trae Windows.
+/// Carpetas del Programador de tareas que son del propio Windows.
+const CARPETAS_DE_WINDOWS: [&str; 2] = ["\\microsoft\\", "\\softlanding\\"];
+
+/// `true` si la tarea programada es de las que trae Windows: las de sus
+/// carpetas y las que Windows crea por usuario, que cuelgan de una carpeta
+/// con el SID de cada cuenta (`\Algo\S-1-5-21-…\`).
 pub fn tarea_de_windows(ruta: &str) -> bool {
-    ruta.to_ascii_lowercase().starts_with("\\microsoft\\")
+    let ruta = ruta.to_ascii_lowercase();
+    CARPETAS_DE_WINDOWS
+        .iter()
+        .any(|carpeta| ruta.starts_with(carpeta))
+        || ruta
+            .split('\\')
+            .any(|carpeta| carpeta.starts_with("s-1-5-"))
 }
 
 /// Estado de una tarea programada (`MSFT_ScheduledTask.State`).
@@ -600,6 +611,133 @@ pub fn descripcion_apagado(id: u32) -> &'static str {
         1001 => "pantallazo azul",
         _ => "evento de apagado",
     }
+}
+
+/// Contadores de la página «SMART / Health Information» de un disco NVMe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SaludNvme {
+    /// `None` si el disco no informa de la temperatura.
+    pub temperatura_c: Option<u32>,
+    /// Vida consumida, en tanto por ciento (puede pasar de 100).
+    pub desgaste_pct: u32,
+    pub horas_encendido: u64,
+    pub errores_medio: u64,
+    pub apagados_bruscos: u64,
+}
+
+/// Entero de 128 bits en orden «little endian» de la página de NVMe,
+/// saturado a 64 bits (ningún contador real llega tan lejos).
+fn contador_nvme(pagina: &[u8], desde: usize) -> Option<u64> {
+    let bytes: [u8; 16] = pagina.get(desde..desde + 16)?.try_into().ok()?;
+    Some(u64::try_from(u128::from_le_bytes(bytes)).unwrap_or(u64::MAX))
+}
+
+/// Interpreta la página de log 02h de NVMe (512 bytes). `None` si está
+/// truncada o vacía (algunos controladores devuelven todo ceros cuando no
+/// la admiten).
+pub fn salud_nvme(pagina: &[u8]) -> Option<SaludNvme> {
+    if pagina.len() < 512 || pagina[..200].iter().all(|b| *b == 0) {
+        return None;
+    }
+    // Bytes 1-2: temperatura en kelvin; 0 significa «no informada».
+    let kelvin = u32::from(u16::from_le_bytes([pagina[1], pagina[2]]));
+    Some(SaludNvme {
+        temperatura_c: (kelvin > 273).then(|| kelvin - 273),
+        desgaste_pct: u32::from(pagina[5]),
+        horas_encendido: contador_nvme(pagina, 128)?,
+        apagados_bruscos: contador_nvme(pagina, 144)?,
+        errores_medio: contador_nvme(pagina, 160)?,
+    })
+}
+
+/// Temperatura en grados de un `STORAGE_TEMPERATURE_DATA_DESCRIPTOR`: tras
+/// una cabecera de 24 bytes van las lecturas, cada una con su índice (2
+/// bytes) y su temperatura (2 bytes con signo). Se devuelve la primera
+/// lectura razonable.
+pub fn temperatura_de_disco(descriptor: &[u8]) -> Option<u32> {
+    const CABECERA: usize = 24;
+    const LECTURA: usize = 16;
+    let lecturas = usize::from(u16::from_le_bytes([
+        *descriptor.get(12)?,
+        *descriptor.get(13)?,
+    ]));
+    (0..lecturas).find_map(|n| {
+        let desde = CABECERA + n * LECTURA + 2;
+        let bytes = descriptor.get(desde..desde + 2)?;
+        let grados = i16::from_le_bytes([bytes[0], bytes[1]]);
+        u32::try_from(grados).ok().filter(|g| (1..=150).contains(g))
+    })
+}
+
+/// Cómo se conecta una impresora.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConexionImpresora {
+    /// «TCP/IP», «WSD», «IPP», «USB»…
+    pub tipo: &'static str,
+    /// IP o nombre en la red, si se deduce del puerto.
+    pub direccion: String,
+    pub en_red: bool,
+}
+
+/// Deduce la conexión de una impresora a partir de su puerto.
+///
+/// `direccion_tcp` es la dirección del puerto TCP/IP estándar de ese
+/// nombre, si existe. `marcada_de_red` es lo que dice Windows, que solo
+/// marca así las impresoras compartidas por otro equipo: una impresora con
+/// IP propia figura como «local» aunque esté en la red.
+pub fn conexion_impresora(
+    puerto: &str,
+    direccion_tcp: Option<&str>,
+    marcada_de_red: bool,
+) -> ConexionImpresora {
+    let conexion = |tipo, direccion: &str, en_red| ConexionImpresora {
+        tipo,
+        direccion: direccion.to_owned(),
+        en_red,
+    };
+    let minusculas = puerto.trim().to_lowercase();
+    if let Some(direccion) = direccion_tcp.map(str::trim).filter(|d| !d.is_empty()) {
+        return conexion("TCP/IP", direccion, true);
+    }
+    if minusculas.starts_with("wsd") {
+        return conexion("WSD", "", true);
+    }
+    for esquema in ["http://", "https://", "ipp://", "ipps://"] {
+        if let Some(resto) = minusculas.strip_prefix(esquema) {
+            let anfitrion = resto.split(['/', ':']).next().unwrap_or_default();
+            return conexion("IPP", anfitrion, true);
+        }
+    }
+    if let Some(resto) = minusculas.strip_prefix("\\\\") {
+        let servidor = resto.split('\\').next().unwrap_or_default();
+        return conexion("compartida por otro equipo", servidor, true);
+    }
+    // Puertos TCP/IP cuyo nombre es la IP, con o sin el prefijo «IP_».
+    let posible_ip = minusculas.strip_prefix("ip_").unwrap_or(&minusculas);
+    if posible_ip.parse::<Ipv4Addr>().is_ok() {
+        return conexion("TCP/IP", posible_ip, true);
+    }
+    if marcada_de_red {
+        return conexion("de red", "", true);
+    }
+    if minusculas.starts_with("usb") {
+        conexion("USB", "", false)
+    } else if minusculas.starts_with("bth") {
+        conexion("Bluetooth", "", false)
+    } else if minusculas.starts_with("lpt") || minusculas.starts_with("com") {
+        conexion("puerto local", "", false)
+    } else {
+        conexion("virtual o local", "", false)
+    }
+}
+
+/// `true` si `cuenta` (`DOMINIO\nombre`) es la cuenta local `nombre` de
+/// `equipo`, sin distinguir mayúsculas. Una cuenta de dominio o de Entra ID
+/// que se llame igual no lo es.
+pub fn es_cuenta_local(cuenta: &str, equipo: &str, nombre: &str) -> bool {
+    cuenta.rsplit_once('\\').is_some_and(|(dominio, usuario)| {
+        dominio.eq_ignore_ascii_case(equipo) && usuario.to_lowercase() == nombre.to_lowercase()
+    })
 }
 
 /// Estado de un adaptador Wi-Fi (`WLAN_INTERFACE_STATE`).
@@ -996,6 +1134,16 @@ mod tests {
         assert!(!tarea_de_windows("\\"));
         assert!(!tarea_de_windows("\\MicrosoftEdge\\"));
         assert!(!tarea_de_windows("\\Lenovo\\Vantage\\"));
+        assert!(tarea_de_windows("\\SoftLanding\\S-1-5-21-1-2-3-1001\\"));
+        assert!(tarea_de_windows("\\softlanding\\"));
+        // Tareas por usuario que crea Windows, sea cual sea su carpeta.
+        assert!(tarea_de_windows(
+            "\\Otra del sistema\\S-1-5-21-9-9-9-1001\\"
+        ));
+        assert!(tarea_de_windows("\\S-1-5-18\\"));
+        // Un SID en el nombre de la tarea (no en la carpeta) no la excluye:
+        // a esta función solo le llega la ruta de la carpeta.
+        assert!(!tarea_de_windows("\\GoogleUserPEH\\"));
         assert_eq!(estado_tarea(Some(3)), "lista");
         assert_eq!(estado_tarea(Some(1)), "desactivada");
         assert_eq!(estado_tarea(None), "estado desconocido");
@@ -1020,6 +1168,123 @@ mod tests {
         assert_eq!(limpiar_mensaje("", 10), "");
         assert!(descripcion_apagado(41).contains("corte de corriente"));
         assert_eq!(descripcion_apagado(1001), "pantallazo azul");
+    }
+
+    /// Página de salud capturada de un NVMe real: 310 K, 12 % de desgaste,
+    /// 4538 horas, 12 apagados bruscos y ningún error.
+    fn pagina_nvme() -> Vec<u8> {
+        let mut pagina = vec![0u8; 512];
+        pagina[1..3].copy_from_slice(&310u16.to_le_bytes());
+        pagina[3] = 100; // reserva disponible
+        pagina[5] = 12;
+        pagina[128..136].copy_from_slice(&4538u64.to_le_bytes());
+        pagina[144..152].copy_from_slice(&12u64.to_le_bytes());
+        pagina
+    }
+
+    #[test]
+    fn pagina_de_salud_de_un_nvme() {
+        assert_eq!(
+            salud_nvme(&pagina_nvme()),
+            Some(SaludNvme {
+                temperatura_c: Some(37),
+                desgaste_pct: 12,
+                horas_encendido: 4538,
+                errores_medio: 0,
+                apagados_bruscos: 12,
+            })
+        );
+        // Sin temperatura informada, el resto sigue valiendo.
+        let mut sin_temperatura = pagina_nvme();
+        sin_temperatura[1] = 0;
+        sin_temperatura[2] = 0;
+        let salud = salud_nvme(&sin_temperatura).expect("página válida");
+        assert_eq!(salud.temperatura_c, None);
+        assert_eq!(salud.horas_encendido, 4538);
+        // Contadores desorbitados no desbordan.
+        let mut enorme = pagina_nvme();
+        enorme[160..176].fill(0xFF);
+        assert_eq!(salud_nvme(&enorme).map(|s| s.errores_medio), Some(u64::MAX));
+        // Página truncada o toda a ceros: no hay datos.
+        assert_eq!(salud_nvme(&pagina_nvme()[..300]), None);
+        assert_eq!(salud_nvme(&[0u8; 512]), None);
+        assert_eq!(salud_nvme(&[]), None);
+    }
+
+    #[test]
+    fn temperatura_del_descriptor_generico() {
+        // Respuesta real de IOCTL_STORAGE_QUERY_PROPERTY: una lectura, 37 °C.
+        let captura: [u8; 40] = [
+            0x28, 0, 0, 0, 0x28, 0, 0, 0, 0x50, 0, 0x4D, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0x25, 0, 0x4D, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0,
+        ];
+        assert_eq!(temperatura_de_disco(&captura), Some(37));
+        // Sin lecturas, truncado o con un valor absurdo.
+        let mut sin_lecturas = captura;
+        sin_lecturas[12] = 0;
+        assert_eq!(temperatura_de_disco(&sin_lecturas), None);
+        assert_eq!(temperatura_de_disco(&captura[..20]), None);
+        let mut negativa = captura;
+        negativa[26..28].copy_from_slice(&(-40i16).to_le_bytes());
+        assert_eq!(temperatura_de_disco(&negativa), None);
+        assert_eq!(temperatura_de_disco(&[]), None);
+    }
+
+    #[test]
+    fn conexion_de_una_impresora_segun_su_puerto() {
+        let c = |puerto, tcp, red| conexion_impresora(puerto, tcp, red);
+        // Puerto TCP/IP estándar: Windows la da por «local», pero es de red.
+        let tcp = c("203.0.1.31", Some("203.0.1.31"), false);
+        assert_eq!(
+            (tcp.tipo, tcp.direccion.as_str(), tcp.en_red),
+            ("TCP/IP", "203.0.1.31", true)
+        );
+        let con_nombre = c("Oficina", Some("impresora.jomar.example"), false);
+        assert_eq!(con_nombre.direccion, "impresora.jomar.example");
+        // Sin datos del puerto, la IP se saca de su nombre.
+        assert_eq!(c("IP_192.168.1.50", None, false).direccion, "192.168.1.50");
+        assert!(c("203.0.1.31", None, false).en_red);
+        let wsd = c("WSD-96f4b103-9291-43e5-bb72-c9133a429561", None, false);
+        assert_eq!((wsd.tipo, wsd.en_red), ("WSD", true));
+        let ipp = c("http://192.168.1.60:631/ipp/print", None, false);
+        assert_eq!(
+            (ipp.tipo, ipp.direccion.as_str(), ipp.en_red),
+            ("IPP", "192.168.1.60", true)
+        );
+        assert_eq!(
+            c("ipps://impresora.local/ipp", None, false).direccion,
+            "impresora.local"
+        );
+        let compartida = c("\\\\servidor\\HP", None, true);
+        assert_eq!(compartida.direccion, "servidor");
+        assert!(compartida.en_red);
+        assert!(c("Otro", None, true).en_red);
+        // Las que no están en la red.
+        for (puerto, tipo) in [
+            ("USB001", "USB"),
+            ("BTH001", "Bluetooth"),
+            ("LPT1:", "puerto local"),
+            ("PORTPROMPT:", "virtual o local"),
+            ("nul:", "virtual o local"),
+        ] {
+            let conexion = c(puerto, None, false);
+            assert_eq!((conexion.tipo, conexion.en_red), (tipo, false), "{puerto}");
+        }
+    }
+
+    #[test]
+    fn perfil_de_una_cuenta_local() {
+        assert!(es_cuenta_local(
+            "PUESTO-07\\maria",
+            "puesto-07",
+            "María".replace('í', "i").as_str()
+        ));
+        assert!(es_cuenta_local("PC\\Peña", "PC", "peña"));
+        // Mismo nombre en otro directorio: no es la cuenta local.
+        assert!(!es_cuenta_local("AzureAD\\maria", "PUESTO-07", "maria"));
+        assert!(!es_cuenta_local("JOMAR\\maria", "PUESTO-07", "maria"));
+        assert!(!es_cuenta_local("maria", "PUESTO-07", "maria"));
+        assert!(!es_cuenta_local("PUESTO-07\\otra", "PUESTO-07", "maria"));
     }
 
     #[test]

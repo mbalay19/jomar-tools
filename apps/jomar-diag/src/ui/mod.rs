@@ -636,7 +636,6 @@ mod tests {
             "Console",
             "Administrador",
             "desactivada",
-            "nunca",
             "no caduca",
             "no obligatoria",
             "EQUIPO\\soporte",
@@ -775,7 +774,7 @@ mod tests {
             "24750 de 45000 mWh de fábrica",
             "612",
             "HP LaserJet Oficina  predeterminada  sin conexión",
-            "puerto IP_192.168.1.50",
+            "en red: TCP/IP 192.168.1.50 · puerto IP_192.168.1.50",
             "detenido porque ha notificado problemas (código 43)",
             "desactivado (código 22)",
         ] {
@@ -1122,6 +1121,186 @@ mod tests {
         assert!(app.esperar_sondas(Duration::from_secs(10)));
     }
 
+    /// Sección de ejemplo en la que algunas sondas responden otra cosa.
+    fn seccion_con(seccion: Seccion, cambios: Vec<(&'static str, crate::sondas::Datos)>) -> String {
+        let mut sondas = crate::app::pruebas::sondas_de_ejemplo();
+        for (identificador, datos) in cambios {
+            sondas.retain(|s| s.id() != identificador);
+            sondas.push(Arc::new(SondaFija {
+                id: identificador,
+                respuesta: Ok(datos),
+            }));
+        }
+        let (mut app, _rx) = app_con_sondas(sondas);
+        app.lanzar_sondas();
+        assert!(app.esperar_sondas(Duration::from_secs(10)));
+        app.seccion = seccion;
+        pintar(&mut app, 140, 90)
+    }
+
+    #[test]
+    fn un_disco_sin_contadores_lo_dice_en_lugar_de_callar() {
+        use crate::sondas::Datos;
+        use jomar_core::types::FiabilidadDisco;
+
+        let vacio = |id: &str, falta_por_admin| FiabilidadDisco {
+            id: id.into(),
+            temperatura_c: None,
+            desgaste_pct: None,
+            horas_encendido: None,
+            errores_lectura: None,
+            errores_escritura: None,
+            errores_medio: None,
+            apagados_bruscos: None,
+            falta_por_admin,
+        };
+        let texto = seccion_con(
+            Seccion::Discos,
+            vec![(
+                id::FIABILIDAD_DISCOS,
+                Datos::FiabilidadDiscos(vec![vacio("0", false), {
+                    // Un SATA sin elevar: solo llega la temperatura.
+                    let mut parcial = vacio("1", true);
+                    parcial.temperatura_c = Some(33);
+                    parcial
+                }]),
+            )],
+        );
+        assert!(
+            texto
+                .contains("el disco no informa de estos contadores (temperatura, desgaste, horas)"),
+            "{texto}"
+        );
+        assert!(
+            texto.contains("33 °C · desgaste y horas: requiere administrador"),
+            "{texto}"
+        );
+    }
+
+    #[test]
+    fn la_memoria_soldada_no_habla_de_ranuras() {
+        use crate::sondas::Datos;
+        use jomar_core::types::{MemoriaFisica, ModuloRam};
+
+        let chip = ModuloRam {
+            ranura: "DIMM 0".into(),
+            capacidad: 4 * 1024 * 1024 * 1024,
+            velocidad_mhz: Some(6400),
+            tipo: "LPDDR5".into(),
+            formato: String::new(),
+            fabricante: String::new(),
+            referencia: "MT62F1G32D4DR-031 WT".into(),
+            serie: String::new(),
+        };
+        let texto = seccion_con(
+            Seccion::Hardware,
+            vec![(
+                id::MEMORIA_FISICA,
+                Datos::MemoriaFisica(MemoriaFisica {
+                    ranuras: Some(4),
+                    maximo: Some(64 * 1024 * 1024 * 1024),
+                    modulos: vec![chip.clone(), chip.clone(), chip.clone(), chip],
+                }),
+            )],
+        );
+        assert!(
+            texto.contains("16,0 GB  memoria soldada a la placa: no ampliable"),
+            "{texto}"
+        );
+        assert!(
+            texto.contains("4 × 4,0 GB  LPDDR5 · 6400 MHz  MT62F1G32D4DR-031 WT"),
+            "{texto}"
+        );
+        for sobra in ["ranuras", "libres", "máximo", "DIMM 0"] {
+            assert!(!texto.contains(sobra), "sobra «{sobra}» en:\n{texto}");
+        }
+    }
+
+    #[test]
+    fn usuarios_sin_dato_de_inicio_ni_de_contrasena() {
+        let texto = seccion_de_ejemplo(Seccion::Usuarios);
+        // Cuenta integrada desactivada, sin inicio ni perfil: una raya, no «nunca».
+        let administrador = texto
+            .lines()
+            .find(|l| l.contains("Administrador") && l.contains("desactivada"))
+            .expect("fila del administrador");
+        assert!(
+            administrador.contains("—") && !administrador.contains("nunca"),
+            "{administrador}"
+        );
+        assert!(administrador.contains("hace 900 días"), "{administrador}");
+        assert!(!texto.contains("nunca"), "{texto}");
+    }
+
+    #[test]
+    fn el_ultimo_inicio_cae_al_uso_del_perfil_y_la_contrasena_sin_dato_va_con_raya() {
+        use crate::sondas::Datos;
+        use jomar_core::types::UsuarioLocal;
+
+        let texto = seccion_con(
+            Seccion::Usuarios,
+            vec![(
+                id::USUARIOS_LOCALES,
+                Datos::UsuariosLocales(vec![UsuarioLocal {
+                    nombre: "vinculada".into(),
+                    nombre_completo: String::new(),
+                    comentario: String::new(),
+                    activo: true,
+                    bloqueado: false,
+                    administrador: true,
+                    ultimo_inicio: None,
+                    contrasena_dias: 0,
+                    contrasena_caduca: false,
+                    contrasena_obligatoria: true,
+                    ultimo_uso_perfil: Some("2026-12-04 08:01".into()),
+                }]),
+            )],
+        );
+        let fila = texto
+            .lines()
+            .find(|l| l.contains("vinculada"))
+            .expect("fila de la cuenta");
+        assert!(fila.contains("2026-12-04 08:01"), "{fila}");
+        assert!(
+            fila.contains("— · no caduca") && !fila.contains("hace 0 días"),
+            "{fila}"
+        );
+    }
+
+    #[test]
+    fn una_red_local_publica_se_avisa_en_red_y_en_el_resumen() {
+        use crate::sondas::Datos;
+        use jomar_core::types::ConfigRed;
+
+        let publica = || {
+            vec![(
+                id::CONFIG_RED,
+                Datos::ConfigRed(vec![ConfigRed {
+                    adaptador: "Ethernet".into(),
+                    mac: String::new(),
+                    dhcp: Some(true),
+                    servidor_dhcp: String::new(),
+                    ips: vec!["203.0.1.33".into()],
+                    puertas_enlace: vec!["203.0.1.1".into()],
+                    dns: vec!["203.0.1.1".into()],
+                    sufijo_dns: String::new(),
+                    mascaras: vec!["255.255.255.0".into()],
+                }]),
+            )]
+        };
+        let aviso = "La red local usa direcciones públicas (203.0.1.0/24): conviene migrar a un rango privado";
+        assert!(seccion_con(Seccion::Red, publica()).contains(aviso));
+        let resumen = seccion_con(Seccion::Resumen, publica());
+        let seguido: String = resumen.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            seguido.contains("La red local usa direcciones públicas (203.0.1.0/24)"),
+            "{resumen}"
+        );
+        // Con una red privada, ni rastro.
+        assert!(!seccion_de_ejemplo(Seccion::Red).contains("direcciones públicas"));
+        assert!(!seccion_de_ejemplo(Seccion::Resumen).contains("direcciones públicas"));
+    }
+
     #[test]
     fn discos_muestra_la_salud_fisica_y_la_fiabilidad() {
         let texto = seccion_de_ejemplo(Seccion::Discos);
@@ -1132,6 +1311,8 @@ mod tests {
             "41 °C",
             "desgaste 3 %",
             "5120 h encendido",
+            "errores del soporte: 0",
+            "apagados bruscos: 12",
             "! con avisos",
             "WDC WD10EZEX",
             "estado: fallo previsto",

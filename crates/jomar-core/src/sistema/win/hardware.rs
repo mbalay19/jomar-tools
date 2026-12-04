@@ -270,18 +270,37 @@ pub fn impresoras() -> Result<Vec<Impresora>, ErrorSonda> {
         "SELECT Name, Default, PortName, DriverName, WorkOffline, Network, Shared, \
          PrinterStatus FROM Win32_Printer",
     )?;
+    // Dirección de cada puerto TCP/IP estándar, por el nombre del puerto.
+    let puertos_tcp: std::collections::HashMap<String, String> = wmi::consultar(
+        wmi::CIMV2,
+        "SELECT Name, HostAddress FROM Win32_TCPIPPrinterPort",
+    )
+    .unwrap_or_default()
+    .iter()
+    .filter_map(|f| Some((wmi::texto(f, "Name")?, wmi::texto(f, "HostAddress")?)))
+    .collect();
     let mut impresoras: Vec<Impresora> = filas
         .iter()
-        .map(|f| Impresora {
-            nombre: wmi::texto(f, "Name").unwrap_or_else(|| "impresora".into()),
-            predeterminada: wmi::booleano(f, "Default").unwrap_or(false),
-            puerto: wmi::texto(f, "PortName").unwrap_or_default(),
-            controlador: wmi::texto(f, "DriverName").unwrap_or_default(),
-            en_red: wmi::booleano(f, "Network").unwrap_or(false),
-            compartida: wmi::booleano(f, "Shared").unwrap_or(false),
-            // 7 = «sin conexión» en PrinterStatus.
-            sin_conexion: wmi::booleano(f, "WorkOffline").unwrap_or(false)
-                || wmi::entero(f, "PrinterStatus") == Some(7),
+        .map(|f| {
+            let puerto = wmi::texto(f, "PortName").unwrap_or_default();
+            let conexion = decodificar::conexion_impresora(
+                &puerto,
+                puertos_tcp.get(&puerto).map(String::as_str),
+                wmi::booleano(f, "Network").unwrap_or(false),
+            );
+            Impresora {
+                nombre: wmi::texto(f, "Name").unwrap_or_else(|| "impresora".into()),
+                predeterminada: wmi::booleano(f, "Default").unwrap_or(false),
+                puerto,
+                controlador: wmi::texto(f, "DriverName").unwrap_or_default(),
+                en_red: conexion.en_red,
+                compartida: wmi::booleano(f, "Shared").unwrap_or(false),
+                // 7 = «sin conexión» en PrinterStatus.
+                sin_conexion: wmi::booleano(f, "WorkOffline").unwrap_or(false)
+                    || wmi::entero(f, "PrinterStatus") == Some(7),
+                conexion: conexion.tipo.to_owned(),
+                direccion: conexion.direccion,
+            }
         })
         .collect();
     impresoras.sort_by(|a, b| {
