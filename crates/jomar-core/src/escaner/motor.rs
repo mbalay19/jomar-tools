@@ -12,13 +12,26 @@ use std::time::{Duration, Instant};
 
 use super::paralelo::en_paralelo;
 use super::rangos::Plan;
-use super::{Dispositivo, Escaneo, Opciones, clasificar, netbios, oui};
+use super::{
+    Compartidos, DatosImpresora, Dispositivo, Escaneo, Opciones, TipoDispositivo, clasificar, ipp,
+    netbios, oui, puertos, snmp,
+};
 
 /// Espera a la respuesta NetBIOS de cada equipo.
 const ESPERA_NETBIOS: Duration = Duration::from_millis(600);
 /// Plazo de toda la fase de nombres: el DNS inverso de Windows no admite
 /// un tiempo de espera propio y, con un servidor que no contesta, tarda.
 const PLAZO_NOMBRES: Duration = Duration::from_secs(4);
+/// Espera a cada respuesta SNMP y a la conexión y la respuesta IPP.
+const ESPERA_SNMP: Duration = Duration::from_millis(700);
+const ESPERA_IPP: Duration = Duration::from_millis(1500);
+/// Espera a la respuesta de la negociación SMB.
+const ESPERA_SMB: Duration = Duration::from_millis(1000);
+/// Plazo de la fase de detalles: listar los recursos de un equipo que no
+/// contesta puede tardar lo que Windows quiera.
+const PLAZO_DETALLES: Duration = Duration::from_secs(6);
+const PUERTO_IPP: u16 = 631;
+const PUERTO_SMB: u16 = 445;
 
 /// Operaciones de red que necesita el escáner.
 pub trait Red: Send + Sync + 'static {
@@ -30,6 +43,14 @@ pub trait Red: Send + Sync + 'static {
     fn arp(&self, ip: Ipv4Addr) -> Option<[u8; 6]>;
     fn nombre_dns(&self, ip: Ipv4Addr) -> Option<String>;
     fn netbios(&self, ip: Ipv4Addr, espera: Duration) -> Option<netbios::Respuesta>;
+    fn puerto_abierto(&self, ip: Ipv4Addr, puerto: u16, espera: Duration) -> bool;
+    /// Datos de una impresora por SNMP con esa comunidad y, si no contesta
+    /// y `con_ipp`, por IPP.
+    fn impresora(&self, ip: Ipv4Addr, comunidad: &str, con_ipp: bool) -> Option<DatosImpresora>;
+    /// Recursos compartidos visibles con la sesión actual.
+    fn compartidos(&self, ip: Ipv4Addr, administrativos: bool) -> Option<Compartidos>;
+    /// Si el equipo acepta SMB 1.
+    fn smb1(&self, ip: Ipv4Addr) -> Option<bool>;
 }
 
 /// La red de verdad.
@@ -55,6 +76,26 @@ impl Red for RedReal {
     fn netbios(&self, ip: Ipv4Addr, espera: Duration) -> Option<netbios::Respuesta> {
         netbios::consultar(ip, espera)
     }
+
+    fn puerto_abierto(&self, ip: Ipv4Addr, puerto: u16, espera: Duration) -> bool {
+        puertos::abierto(ip, puerto, espera)
+    }
+
+    fn impresora(&self, ip: Ipv4Addr, comunidad: &str, con_ipp: bool) -> Option<DatosImpresora> {
+        snmp::consultar_impresora(ip, comunidad, ESPERA_SNMP).or_else(|| {
+            con_ipp
+                .then(|| ipp::consultar_impresora(ip, ESPERA_IPP))
+                .flatten()
+        })
+    }
+
+    fn compartidos(&self, ip: Ipv4Addr, administrativos: bool) -> Option<Compartidos> {
+        crate::sistema::descubrir::recursos_compartidos(ip, administrativos)
+    }
+
+    fn smb1(&self, ip: Ipv4Addr) -> Option<bool> {
+        puertos::smb1(ip, ESPERA_SMB)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +106,10 @@ pub enum Fase {
     Arp,
     /// DNS inverso y NetBIOS de los dispositivos encontrados.
     Nombres,
+    /// Prueba de puertos TCP.
+    Puertos,
+    /// Impresoras, recursos compartidos y versión de SMB.
+    Detalles,
 }
 
 impl Fase {
@@ -73,6 +118,8 @@ impl Fase {
             Self::Descubrir => "buscando dispositivos",
             Self::Arp => "preguntando por ARP",
             Self::Nombres => "averiguando nombres",
+            Self::Puertos => "probando puertos",
+            Self::Detalles => "consultando impresoras y recursos",
         }
     }
 }
@@ -280,11 +327,106 @@ pub fn escanear(
         }
     }
 
+    // 5. Puertos TCP. Cada intento es una tarea: los puertos cerrados
+    //    contestan al instante y los filtrados agotan una espera corta.
+    if !cancelado() {
+        let lista = opciones.puertos_ordenados();
+        let tareas: Vec<(Ipv4Addr, u16)> = dispositivos
+            .keys()
+            .flat_map(|ip| lista.iter().map(move |puerto| (*ip, *puerto)))
+            .collect();
+        let encontrados = dispositivos.len();
+        let (r, espera) = (Arc::clone(red), opciones.tiempo_puerto());
+        let abiertos = en_paralelo(
+            tareas,
+            hilos,
+            None,
+            cancelar,
+            &mut |hechas, total| {
+                avisar(Progreso {
+                    fase: Fase::Puertos,
+                    hechas,
+                    total,
+                    encontrados,
+                });
+            },
+            Arc::new(move |(ip, puerto): &(Ipv4Addr, u16)| r.puerto_abierto(*ip, *puerto, espera)),
+        );
+        for ((ip, puerto), abierto) in abiertos {
+            if abierto && let Some(d) = dispositivos.get_mut(&ip) {
+                d.puertos.push(puerto);
+            }
+        }
+        for d in dispositivos.values_mut() {
+            d.puertos.sort_unstable();
+        }
+    }
+
     let mut dispositivos: Vec<Dispositivo> = dispositivos.into_values().collect();
     for d in &mut dispositivos {
         d.es_puerta_enlace = plan.puertas_enlace.contains(&d.ip);
     }
     clasificar::identificar(&mut dispositivos, &opciones.conocidos);
+
+    // 6. Detalles, solo donde tiene sentido: SNMP o IPP en lo que parece
+    //    una impresora, y recursos y versión de SMB en lo que comparte
+    //    carpetas. El propio equipo no se pregunta a sí mismo por la red.
+    if !cancelado() {
+        let tareas: Vec<(Ipv4Addr, bool, bool, bool)> = dispositivos
+            .iter()
+            .map(|d| {
+                let con_ipp = d.tiene_puerto(PUERTO_IPP);
+                (
+                    d.ip,
+                    d.tipo == TipoDispositivo::Impresora || con_ipp,
+                    con_ipp,
+                    d.tiene_puerto(PUERTO_SMB) && !d.es_este_equipo,
+                )
+            })
+            .filter(|(_, impresora, _, smb)| *impresora || *smb)
+            .collect();
+        let encontrados = dispositivos.len();
+        let r = Arc::clone(red);
+        let (comunidad, administrativos) = (
+            opciones.comunidad_snmp.clone(),
+            opciones.recursos_administrativos,
+        );
+        let detalles = en_paralelo(
+            tareas,
+            hilos,
+            Some(PLAZO_DETALLES),
+            cancelar,
+            &mut |hechas, total| {
+                avisar(Progreso {
+                    fase: Fase::Detalles,
+                    hechas,
+                    total,
+                    encontrados,
+                });
+            },
+            Arc::new(
+                move |(ip, impresora, con_ipp, smb): &(Ipv4Addr, bool, bool, bool)| {
+                    (
+                        impresora
+                            .then(|| r.impresora(*ip, &comunidad, *con_ipp))
+                            .flatten(),
+                        smb.then(|| r.compartidos(*ip, administrativos)).flatten(),
+                        smb.then(|| r.smb1(*ip)).flatten(),
+                    )
+                },
+            ),
+        );
+        for ((ip, ..), (impresora, compartidos, smb1)) in detalles {
+            if let Ok(indice) = dispositivos.binary_search_by_key(&ip, |d| d.ip) {
+                let d = &mut dispositivos[indice];
+                d.impresora = impresora;
+                d.compartidos = compartidos;
+                d.smb1 = smb1;
+            }
+        }
+        // Lo que haya contestado como impresora, lo es.
+        clasificar::identificar(&mut dispositivos, &opciones.conocidos);
+    }
     let alertas = clasificar::alertas(&dispositivos, !opciones.conocidos.is_empty());
     Escaneo {
         subredes: plan.subredes.iter().map(ToString::to_string).collect(),
@@ -316,6 +458,13 @@ pub(crate) mod pruebas {
         pub arp: HashMap<Ipv4Addr, [u8; 6]>,
         pub dns: HashMap<Ipv4Addr, String>,
         pub netbios: HashMap<Ipv4Addr, netbios::Respuesta>,
+        pub abiertos: HashMap<Ipv4Addr, Vec<u16>>,
+        pub impresoras: HashMap<Ipv4Addr, DatosImpresora>,
+        pub compartidos: HashMap<Ipv4Addr, Compartidos>,
+        pub con_smb1: HashMap<Ipv4Addr, bool>,
+        /// Comunidades SNMP con las que se ha preguntado, y a quién.
+        pub consultas_snmp: Mutex<Vec<(Ipv4Addr, String)>>,
+        pub consultas_smb: Mutex<Vec<Ipv4Addr>>,
         pub consultas_arp: Mutex<Vec<Ipv4Addr>>,
         pub pings: AtomicUsize,
         /// Si se indica, se activa al llegar a ese número de pings.
@@ -351,6 +500,39 @@ pub(crate) mod pruebas {
 
         fn netbios(&self, ip: Ipv4Addr, _espera: Duration) -> Option<netbios::Respuesta> {
             self.netbios.get(&ip).cloned()
+        }
+
+        fn puerto_abierto(&self, ip: Ipv4Addr, puerto: u16, _espera: Duration) -> bool {
+            self.abiertos.get(&ip).is_some_and(|p| p.contains(&puerto))
+        }
+
+        fn impresora(
+            &self,
+            ip: Ipv4Addr,
+            comunidad: &str,
+            _con_ipp: bool,
+        ) -> Option<DatosImpresora> {
+            self.consultas_snmp
+                .lock()
+                .expect("cerrojo de pruebas")
+                .push((ip, comunidad.to_owned()));
+            self.impresoras.get(&ip).cloned()
+        }
+
+        fn compartidos(&self, ip: Ipv4Addr, administrativos: bool) -> Option<Compartidos> {
+            self.consultas_smb
+                .lock()
+                .expect("cerrojo de pruebas")
+                .push(ip);
+            let mut compartidos = self.compartidos.get(&ip).cloned()?;
+            compartidos
+                .recursos
+                .retain(|r| administrativos || !r.nombre.ends_with('$'));
+            Some(compartidos)
+        }
+
+        fn smb1(&self, ip: Ipv4Addr) -> Option<bool> {
+            self.con_smb1.get(&ip).copied()
         }
     }
 
@@ -481,22 +663,176 @@ pub(crate) mod pruebas {
         assert!(red.consultas_arp.lock().expect("cerrojo").is_empty());
         assert!(escaneo.alertas.is_empty());
 
-        // Progreso: la búsqueda llega al total, y luego vienen los nombres.
+        // Progreso: la búsqueda llega al total, y luego vienen las demás fases.
         assert!(avances.contains(&Progreso {
             fase: Fase::Descubrir,
             hechas: 254,
             total: 254,
             encontrados: 3,
         }));
+        assert!(avances.contains(&Progreso {
+            fase: Fase::Nombres,
+            hechas: 4,
+            total: 4,
+            encontrados: 4,
+        }));
+        // Un intento por dispositivo y puerto de la lista por defecto.
         assert_eq!(
             avances.last(),
             Some(&Progreso {
-                fase: Fase::Nombres,
-                hechas: 4,
-                total: 4,
+                fase: Fase::Puertos,
+                hechas: 4 * 18,
+                total: 4 * 18,
                 encontrados: 4,
             })
         );
+        // Sin impresoras ni carpetas compartidas no hay fase de detalles.
+        assert!(avances.iter().all(|p| p.fase != Fase::Detalles));
+        assert!(red.consultas_snmp.lock().expect("cerrojo").is_empty());
+    }
+
+    /// La red de casa con un servidor, una impresora y puertos abiertos.
+    fn red_de_oficina() -> RedSimulada {
+        use super::super::{Consumible, Recurso};
+
+        let mut red = red_de_casa();
+        // El PC comparte carpetas y acepta SMB 1.
+        red.abiertos.insert(ip(20), vec![135, 139, 445, 3389]);
+        red.compartidos.insert(
+            ip(20),
+            Compartidos {
+                acceso: true,
+                recursos: vec![
+                    Recurso {
+                        nombre: "Datos".into(),
+                        comentario: "Carpeta común".into(),
+                    },
+                    Recurso {
+                        nombre: "C$".into(),
+                        comentario: "Recurso predeterminado".into(),
+                    },
+                ],
+            },
+        );
+        red.con_smb1.insert(ip(20), true);
+        // Una impresora con el tóner casi agotado.
+        red.ecos.insert(ip(50), 3);
+        red.tabla.push((ip(50), MAC_CALLADO));
+        red.abiertos.insert(ip(50), vec![80, 631, 9100]);
+        red.impresoras.insert(
+            ip(50),
+            DatosImpresora {
+                origen: "SNMP".into(),
+                descripcion: "Brother NC-8300h".into(),
+                nombre: "BRN001122334455".into(),
+                modelo: "Brother HL-L2350DW".into(),
+                serie: "E78098K1N123456".into(),
+                consumibles: vec![Consumible {
+                    descripcion: "Black Toner Cartridge".into(),
+                    nivel_pct: Some(7),
+                }],
+            },
+        );
+        // Un equipo con el 445 abierto que no deja listar sus recursos.
+        red.ecos.insert(ip(60), 1);
+        red.tabla.push((ip(60), [0x00, 0x11, 0x32, 0, 0, 0x3C]));
+        red.abiertos.insert(ip(60), vec![22, 445]);
+        red.compartidos.insert(
+            ip(60),
+            Compartidos {
+                acceso: false,
+                recursos: Vec::new(),
+            },
+        );
+        red.con_smb1.insert(ip(60), false);
+        // El propio equipo también tiene puertos abiertos.
+        red.abiertos.insert(ip(33), vec![135, 445, 3389]);
+        red
+    }
+
+    #[test]
+    fn puertos_impresoras_recursos_y_exposicion() {
+        let (escaneo, red, avances) = escanear_con(red_de_oficina(), &Opciones::default(), false);
+        let pc = con_ip(&escaneo, 20);
+        assert_eq!(pc.puertos, [135, 139, 445, 3389]);
+        assert_eq!(pc.tipo, TipoDispositivo::PcWindows);
+        assert_eq!(pc.smb1, Some(true));
+        // Los administrativos no se listan si no se pide.
+        let recursos: Vec<&str> = pc
+            .compartidos
+            .as_ref()
+            .expect("recursos")
+            .recursos
+            .iter()
+            .map(|r| r.nombre.as_str())
+            .collect();
+        assert_eq!(recursos, ["Datos"]);
+
+        let impresora = con_ip(&escaneo, 50);
+        assert_eq!(impresora.tipo, TipoDispositivo::Impresora);
+        assert_eq!(impresora.puertos, [80, 631, 9100]);
+        assert_eq!(
+            impresora.impresora.as_ref().map(|i| i.modelo.as_str()),
+            Some("Brother HL-L2350DW")
+        );
+        assert_eq!(impresora.nombre(), Some("BRN001122334455"));
+
+        let nas = con_ip(&escaneo, 60);
+        assert_eq!(nas.tipo, TipoDispositivo::Nas);
+        assert_eq!(nas.compartidos.as_ref().map(|c| c.acceso), Some(false));
+
+        // SNMP solo a la impresora y solo con la comunidad configurada.
+        assert_eq!(
+            *red.consultas_snmp.lock().expect("cerrojo"),
+            [(ip(50), "public".to_owned())]
+        );
+        // Recursos compartidos: a quien tiene el 445, menos a uno mismo.
+        let mut smb = red.consultas_smb.lock().expect("cerrojo").clone();
+        smb.sort();
+        assert_eq!(smb, [ip(20), ip(60)]);
+        let este = con_ip(&escaneo, 33);
+        assert_eq!((este.compartidos.clone(), este.smb1), (None, None));
+        assert!(
+            avances
+                .iter()
+                .any(|p| p.fase == Fase::Detalles && p.hechas == 3)
+        );
+
+        let textos: Vec<&str> = escaneo.alertas.iter().map(|a| a.texto.as_str()).collect();
+        assert_eq!(
+            textos,
+            [
+                "SMB 1 activado (protocolo obsoleto e inseguro) en: 192.168.1.20 (PUESTO-07)",
+                "Escritorio remoto (RDP, 3389) accesible desde la red en: 192.168.1.20 (PUESTO-07)",
+                "Carpetas compartidas (SMB, 445) accesible desde la red en: 192.168.1.20 (PUESTO-07), 192.168.1.60",
+                "Impresora 192.168.1.50 (BRN001122334455): Black Toner Cartridge al 7 %",
+            ]
+        );
+    }
+
+    #[test]
+    fn la_comunidad_y_los_puertos_salen_de_la_configuracion() {
+        let opciones = Opciones {
+            comunidad_snmp: "jomar-lectura".into(),
+            puertos: vec![9100, 445],
+            recursos_administrativos: true,
+            ..Opciones::default()
+        };
+        let (escaneo, red, _) = escanear_con(red_de_oficina(), &opciones, false);
+        // Solo se prueban los puertos pedidos.
+        assert_eq!(con_ip(&escaneo, 20).puertos, [445]);
+        assert_eq!(con_ip(&escaneo, 50).puertos, [9100]);
+        assert_eq!(
+            *red.consultas_snmp.lock().expect("cerrojo"),
+            [(ip(50), "jomar-lectura".to_owned())]
+        );
+        // Con la opción, los administrativos sí aparecen.
+        let recursos = &con_ip(&escaneo, 20)
+            .compartidos
+            .as_ref()
+            .expect("recursos")
+            .recursos;
+        assert_eq!(recursos.len(), 2);
     }
 
     #[test]

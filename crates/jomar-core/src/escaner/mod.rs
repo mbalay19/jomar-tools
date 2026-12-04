@@ -11,14 +11,19 @@
 //! - [`oui`]: fabricante a partir de la MAC.
 //! - [`motor`]: el escaneo en sí, sobre una red real o simulada.
 //! - [`netbios`]: nombre y grupo de cada equipo.
+//! - [`puertos`]: puertos TCP abiertos y detección de SMB 1.
+//! - [`snmp`] e [`ipp`]: datos y consumibles de las impresoras.
 //! - [`clasificar`]: tipo de cada dispositivo, conocidos y alertas.
 
 pub mod clasificar;
+pub mod ipp;
 pub mod motor;
 pub mod netbios;
 pub mod oui;
 pub mod paralelo;
+pub mod puertos;
 pub mod rangos;
+pub mod snmp;
 
 use std::net::Ipv4Addr;
 
@@ -174,6 +179,20 @@ pub struct Compartidos {
     pub recursos: Vec<Recurso>,
 }
 
+/// Tipo de recurso «carpeta de disco» y máscara que lo separa de las
+/// marcas (valores de `SHARE_TYPE` de Windows).
+const RECURSO_DE_DISCO: u32 = 0;
+const MASCARA_DE_TIPO: u32 = 0xFF;
+const RECURSO_ESPECIAL: u32 = 0x8000_0000;
+
+/// `true` si un recurso compartido debe listarse: solo las carpetas de
+/// disco (no las colas de impresión ni los canales entre procesos) y, salvo
+/// que se pida, sin los recursos administrativos (`C$`, `ADMIN$`…).
+pub fn recurso_visible(nombre: &str, tipo: u32, administrativos: bool) -> bool {
+    let es_administrativo = nombre.ends_with('$') || tipo & RECURSO_ESPECIAL != 0;
+    tipo & MASCARA_DE_TIPO == RECURSO_DE_DISCO && (administrativos || !es_administrativo)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dispositivo {
     pub ip: Ipv4Addr,
@@ -308,6 +327,21 @@ mod tests {
         assert_eq!(raras.tiempo_ping().as_millis(), 100);
         assert_eq!(raras.tiempo_puerto().as_millis(), 5_000);
         assert_eq!(raras.puertos_ordenados(), [80, 443]);
+    }
+
+    #[test]
+    fn recursos_compartidos_que_se_listan() {
+        // Carpetas de disco normales.
+        assert!(recurso_visible("Datos", 0, false));
+        assert!(recurso_visible("Contabilidad 2026", 0, false));
+        // Administrativos: por el nombre o por la marca de Windows.
+        assert!(!recurso_visible("C$", 0x8000_0000, false));
+        assert!(!recurso_visible("ADMIN$", 0x8000_0000, false));
+        assert!(!recurso_visible("Oculto$", 0, false));
+        assert!(recurso_visible("C$", 0x8000_0000, true));
+        // Ni colas de impresión (1) ni canales IPC (3), se pida lo que se pida.
+        assert!(!recurso_visible("HP LaserJet", 1, true));
+        assert!(!recurso_visible("IPC$", 0x8000_0003, true));
     }
 
     #[test]

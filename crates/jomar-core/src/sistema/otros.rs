@@ -205,6 +205,13 @@ pub mod descubrir {
     pub fn nombre_dns(_ip: Ipv4Addr) -> Option<String> {
         None
     }
+
+    pub fn recursos_compartidos(
+        _ip: Ipv4Addr,
+        _administrativos: bool,
+    ) -> Option<crate::escaner::Compartidos> {
+        None
+    }
 }
 
 #[cfg(test)]

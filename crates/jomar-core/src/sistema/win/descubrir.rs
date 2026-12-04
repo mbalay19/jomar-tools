@@ -6,7 +6,7 @@ use core::ffi::c_void;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
-use windows::Win32::Foundation::{HANDLE, NO_ERROR};
+use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_LOGON_FAILURE, HANDLE, NO_ERROR};
 use windows::Win32::NetworkManagement::Dns::{
     DNS_QUERY_NO_MULTICAST, DNS_QUERY_NO_NETBT, DNS_RECORDW, DNS_TYPE_PTR, DnsFree,
     DnsFreeRecordList, DnsQuery_W,
@@ -15,12 +15,15 @@ use windows::Win32::NetworkManagement::IpHelper::{
     FreeMibTable, GetIpNetTable2, ICMP_ECHO_REPLY, IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho2,
     MIB_IPNET_ROW2, MIB_IPNET_TABLE2, SendARP,
 };
+use windows::Win32::NetworkManagement::NetManagement::MAX_PREFERRED_LENGTH;
 use windows::Win32::Networking::WinSock::{
     AF_INET, NlnsDelay, NlnsPermanent, NlnsProbe, NlnsReachable, NlnsStale,
 };
+use windows::Win32::Storage::FileSystem::{NetShareEnum, SHARE_INFO_1};
 use windows::core::PCWSTR;
 
-use super::{ancho, texto};
+use super::{BufferNet, ancho, texto};
+use crate::escaner::{Compartidos, Recurso, recurso_visible};
 
 /// Estado «sin errores» de una respuesta de eco.
 const ECO_CORRECTO: u32 = 0;
@@ -186,6 +189,60 @@ pub fn nombre_dns(ip: Ipv4Addr) -> Option<String> {
     nombre
 }
 
+/// Recursos compartidos de un equipo, con la sesión actual de Windows:
+/// no se presenta ninguna otra credencial.
+///
+/// - `Some` con `acceso: false`: el equipo existe pero no deja listarlos.
+/// - `None`: no se pudo preguntar (no es un servidor de ficheros, no
+///   responde…).
+pub fn recursos_compartidos(ip: Ipv4Addr, administrativos: bool) -> Option<Compartidos> {
+    let servidor = ancho(&format!(r"\\{ip}"));
+    let mut bufer: *mut u8 = std::ptr::null_mut();
+    let (mut leidos, mut total) = (0u32, 0u32);
+    // SAFETY: `servidor` termina en nulo; las salidas son variables
+    // locales y el búfer que reserva la API se libera con la guarda.
+    let codigo = unsafe {
+        NetShareEnum(
+            PCWSTR(servidor.as_ptr()),
+            1,
+            &raw mut bufer,
+            MAX_PREFERRED_LENGTH,
+            &raw mut leidos,
+            &raw mut total,
+            None,
+        )
+    };
+    let _guarda = BufferNet(bufer.cast_const().cast());
+    if codigo == ERROR_ACCESS_DENIED.0 || codigo == ERROR_LOGON_FAILURE.0 {
+        return Some(Compartidos {
+            acceso: false,
+            recursos: Vec::new(),
+        });
+    }
+    if codigo != NO_ERROR.0 || bufer.is_null() {
+        return None;
+    }
+    // SAFETY: con nivel 1 el búfer contiene `leidos` estructuras
+    // SHARE_INFO_1 contiguas, válidas mientras viva la guarda.
+    let entradas =
+        unsafe { std::slice::from_raw_parts(bufer.cast::<SHARE_INFO_1>(), leidos as usize) };
+    let mut recursos: Vec<Recurso> = entradas
+        .iter()
+        .filter_map(|entrada| {
+            // SAFETY: las cadenas son nulas o válidas mientras viva el búfer.
+            let (nombre, comentario) =
+                unsafe { (texto(entrada.shi1_netname), texto(entrada.shi1_remark)) };
+            recurso_visible(&nombre, entrada.shi1_type.0, administrativos)
+                .then_some(Recurso { nombre, comentario })
+        })
+        .collect();
+    recursos.sort_by_key(|r| r.nombre.to_lowercase());
+    Some(Compartidos {
+        acceso: true,
+        recursos,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,6 +270,27 @@ mod tests {
         for (ip, mac) in tabla_arp() {
             assert_ne!(mac, [0u8; 6], "{ip}");
         }
+    }
+
+    #[test]
+    fn los_recursos_del_propio_equipo_no_incluyen_los_administrativos() {
+        // Según el equipo puede haber acceso o no, o no haber servicio de
+        // servidor; lo que no puede es colarse un recurso administrativo.
+        let compartidos = recursos_compartidos(Ipv4Addr::LOCALHOST, false);
+        println!("recursos propios: {compartidos:?}");
+        if let Some(compartidos) = compartidos {
+            assert!(
+                compartidos
+                    .recursos
+                    .iter()
+                    .all(|r| !r.nombre.ends_with('$'))
+            );
+            assert!(compartidos.acceso || compartidos.recursos.is_empty());
+        }
+        println!(
+            "SMB 1 en el propio equipo: {:?}",
+            crate::escaner::puertos::smb1(Ipv4Addr::LOCALHOST, Duration::from_millis(800))
+        );
     }
 
     #[test]
