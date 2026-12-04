@@ -10,6 +10,7 @@ pub mod config;
 pub mod diagnostico;
 pub mod encoding;
 pub mod error;
+pub mod escaner;
 pub mod exec;
 pub mod format;
 pub mod informe;

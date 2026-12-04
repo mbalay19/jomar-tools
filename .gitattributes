@@ -1,0 +1,2 @@
+# La tabla de fabricantes se compara byte a byte al regenerarla.
+crates/jomar-core/datos/oui.tsv text eol=lf
