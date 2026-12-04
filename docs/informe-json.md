@@ -27,6 +27,7 @@ ignorar lo que no conozca.
 | `alertas`        | lista           | Alertas vigentes, con las críticas primero. |
 | `en_vivo`        | objeto o `null` | Instantánea de CPU, memoria, volúmenes, red y procesos. `null` si no se pudo leer. |
 | `sondas`         | objeto          | Una entrada por sonda; la clave es el identificador de la sonda. |
+| `escaneo_red`    | objeto o `null` | Inventario de la red local. `null` si no se ha escaneado: el escaneo solo se hace a petición. Añadida en la versión 0.2.0 de la herramienta; los informes anteriores no traen la clave. |
 
 ## `equipo`
 
@@ -154,13 +155,50 @@ Instantánea tomada en el momento del informe.
 
 Los porcentajes llevan una décima de precisión.
 
+## `escaneo_red`
+
+Resultado del escáner de red, cuando se ha lanzado desde la interfaz o con
+`--escanear-red`.
+
+| Campo          | Tipo     | Descripción |
+|----------------|----------|-------------|
+| `subredes`     | lista    | Subredes escaneadas, como `192.168.1.0/24`. |
+| `direcciones`  | entero   | Direcciones comprobadas. |
+| `duracion_ms`  | entero   | Lo que tardó el escaneo. |
+| `cancelado`    | booleano | Se interrumpió: el inventario puede estar incompleto. |
+| `profundo`     | booleano | Se usó el modo a fondo. |
+| `dispositivos` | lista    | Dispositivos encontrados, por orden de dirección. |
+| `alertas`      | lista    | Alertas de la red, con la misma forma que las de la raíz. |
+
+Cada elemento de `dispositivos`:
+
+| Campo              | Tipo             | Descripción |
+|--------------------|------------------|-------------|
+| `ip`               | texto            | Dirección IPv4. |
+| `mac`              | texto o `null`   | MAC principal (`AA:BB:CC:DD:EE:FF`). `null` fuera de la red local. |
+| `macs_vistas`      | lista            | Todas las MAC con las que ha respondido esa IP. Más de una apunta a un conflicto. |
+| `mac_aleatoria`    | booleano         | La MAC no es la de fábrica (móviles y portátiles en Wi-Fi). |
+| `fabricante`       | texto o `null`   | Según el registro del IEEE. `null` con MAC aleatoria o sin registrar. |
+| `nombre_dns`       | texto o `null`   | Nombre por DNS inverso. |
+| `nombre_netbios`   | texto o `null`   | Nombre NetBIOS del equipo. |
+| `grupo`            | texto o `null`   | Grupo de trabajo o dominio NetBIOS. |
+| `latencia_ms`      | entero o `null`  | Latencia del ping; `null` si no contesta al ping. |
+| `puertos`          | lista            | Puertos TCP abiertos, de entre los probados. |
+| `tipo`             | texto            | `Router`, `Servidor`, `PcWindows`, `Impresora`, `Nas`, `Camara`, `Movil` o `Desconocido`. |
+| `es_este_equipo`   | booleano         | Es el equipo que ha hecho el escaneo. |
+| `es_puerta_enlace` | booleano         | Es la puerta de enlace de la red. |
+| `conocido`         | objeto o `null`  | Entrada de la lista de conocidos (`mac`, `nombre`, `ubicacion`), si figura en ella. |
+| `impresora`        | objeto o `null`  | `origen` (`SNMP` o `IPP`), `descripcion`, `nombre`, `modelo`, `serie` y `consumibles` (`descripcion` y `nivel_pct`, de 0 a 100 o `null`). |
+| `compartidos`      | objeto o `null`  | `acceso` (si dejó listarlos) y `recursos` (`nombre` y `comentario`). `null` si no comparte carpetas. |
+| `smb1`             | booleano o `null`| Acepta SMB 1. `null` si no se pudo comprobar o no tiene el 445 abierto. |
+
 ## Ejemplo
 
 ```json
 {
   "schema_version": 1,
   "tool": "jomar-diag",
-  "tool_version": "0.1.0",
+  "tool_version": "0.2.0",
   "generated_at": "2026-12-04T09:17:09+01:00",
   "equipo": {
     "id": "PF3ABC12_PUESTO-07",
@@ -188,6 +226,7 @@ Los porcentajes llevan una décima de precisión.
       "estado": "ok",
       "datos": []
     }
-  }
+  },
+  "escaneo_red": null
 }
 ```

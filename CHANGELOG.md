@@ -4,7 +4,40 @@ Los cambios relevantes de cada versión de las herramientas de Jomar. Las
 versiones siguen el esquema `MAYOR.MENOR.PARCHE` y cada una se publica con
 un tag `vX.Y.Z`.
 
-## [Sin publicar]
+## [0.2.0] - 2026-12-04
+
+### Novedades
+
+- **Escáner de red** (sección 7): inventario de los dispositivos de la red
+  local, que solo se lanza a petición y con confirmación.
+  - Descubrimiento por ping, tabla ARP y, en el modo a fondo, ARP dirigido.
+  - Nombre por DNS inverso y NetBIOS, fabricante por la MAC (con la tabla
+    del IEEE incrustada) y aviso de las MAC aleatorias.
+  - Prueba de puertos TCP y clasificación: router, servidor, PC Windows,
+    impresora, NAS, cámara, móvil o desconocido.
+  - Impresoras: modelo, número de serie y nivel de los consumibles por SNMP
+    o IPP.
+  - Carpetas compartidas visibles con la sesión actual y detección de
+    SMB 1.
+  - Alertas: servicios de administración expuestos (RDP, SMB, SQL Server,
+    WinRM), SMB 1 activado, consumibles por debajo del 15 %, dispositivos
+    que no están en la lista de conocidos y conflictos de direcciones.
+  - Tabla ordenable y filtrable, con el detalle de cada dispositivo.
+  - Es de solo lectura: no escribe en ningún dispositivo, no prueba
+    contraseñas y no busca vulnerabilidades.
+- El informe incluye el inventario si se ha escaneado en la sesión, y
+  `--report --escanear-red` lo hace sin interfaz. El JSON gana la clave
+  `escaneo_red`; el esquema sigue en la versión 1.
+- Sección `[escaner]` en `jomar-diag.toml`: subredes extra, exclusiones,
+  puertos, esperas, comunidad SNMP y lista de dispositivos conocidos.
+- Alerta cuando la red local usa direcciones públicas en lugar de un rango
+  privado.
+
+### Cambios
+
+- El menú tiene una sección más: de «Dominio / Entra ID» en adelante, los
+  números se desplazan una posición. Los atajos `7`, `8` y `9` llevan ahora
+  a Escáner de red, Dominio / Entra ID y Usuarios.
 
 ### Correcciones
 
@@ -21,11 +54,6 @@ un tag `vX.Y.Z`.
   «hace 0 días».
 - Las tareas programadas que Windows crea por usuario ya no aparecen entre
   las ajenas a Windows.
-
-### Novedades
-
-- Alerta cuando la red local usa direcciones públicas en lugar de un rango
-  privado.
 
 ## [0.1.0] - 2026-12-04
 
