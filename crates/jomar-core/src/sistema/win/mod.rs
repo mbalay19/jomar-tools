@@ -5,6 +5,7 @@ mod consola;
 mod discos;
 mod elevacion;
 mod eventos;
+mod explorador;
 mod hardware;
 mod red;
 mod registro;
@@ -32,6 +33,7 @@ pub use consola::{IconoConsola, poner_icono_consola};
 pub use discos::{discos_fisicos, fiabilidad_discos};
 pub use elevacion::{elevacion, esta_elevado, relanzar_elevado};
 pub use eventos::{apagados_inesperados, eventos_aplicacion, eventos_sistema};
+pub use explorador::abrir_carpeta;
 pub use hardware::{baterias, dispositivos_con_error, hardware, impresoras, memoria_fisica, video};
 pub use red::{config_red, proxy, puertos_escucha, unidades_red, wifi};
 pub use seguridad::{

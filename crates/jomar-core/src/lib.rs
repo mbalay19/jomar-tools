@@ -12,6 +12,7 @@ pub mod encoding;
 pub mod error;
 pub mod exec;
 pub mod format;
+pub mod informe;
 pub mod pool;
 pub mod probe;
 pub mod sistema;

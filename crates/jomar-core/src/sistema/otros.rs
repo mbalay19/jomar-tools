@@ -32,6 +32,10 @@ pub fn poner_icono_consola() -> Option<IconoConsola> {
     None
 }
 
+pub fn abrir_carpeta(_carpeta: &std::path::Path) -> Result<(), ErrorSonda> {
+    no_disponible()
+}
+
 pub fn relanzar_elevado(_argumentos: &[String]) -> Result<(), ErrorSonda> {
     no_disponible()
 }

@@ -5,6 +5,8 @@
 //! escalonada (o no llegan, si requieren administrador); un dato ausente
 //! nunca genera alerta.
 
+use serde::{Deserialize, Serialize};
+
 use crate::format;
 use crate::types::Antivirus;
 
@@ -19,13 +21,14 @@ pub const UMBRAL_CPU_PCT: f64 = 85.0;
 /// Segundos seguidos por encima de [`UMBRAL_CPU_PCT`] para considerarlo sostenido.
 pub const UMBRAL_CPU_SEGUNDOS: u64 = 30;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Gravedad {
     Aviso,
     Critica,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Alerta {
     pub gravedad: Gravedad,
     pub texto: String,
