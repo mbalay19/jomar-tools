@@ -58,6 +58,9 @@ pub fn dibujar(frame: &mut Frame, app: &mut App) {
     if app.confirmacion.is_some() {
         dibujar_confirmacion(frame, area, app);
     }
+    if app.escaner.confirmando() {
+        secciones::escaner::dibujar_confirmacion(frame, area, app);
+    }
 }
 
 fn dibujar_cabecera(frame: &mut Frame, area: Rect, app: &App) {
@@ -183,6 +186,7 @@ fn dibujar_seccion(frame: &mut Frame, interior: Rect, app: &mut App) {
         Seccion::Discos => secciones::discos::dibujar(frame, interior, app),
         Seccion::Procesos => secciones::procesos::dibujar(frame, interior, app),
         Seccion::Red => secciones::red::dibujar(frame, interior, app),
+        Seccion::Escaner => secciones::escaner::dibujar(frame, interior, app),
         Seccion::Dominio => secciones::dominio::dibujar(frame, interior, app),
         Seccion::Usuarios => secciones::usuarios::dibujar(frame, interior, app),
         Seccion::Seguridad => secciones::seguridad::dibujar(frame, interior, app),
@@ -299,6 +303,44 @@ fn dibujar_pie(frame: &mut Frame, area: Rect, app: &App) {
     }
     let mut pares: Vec<(&str, &str)> = if app.editando_filtro() {
         vec![("Enter", "aplicar"), ("Esc", "quitar filtro")]
+    } else if app.seccion == Seccion::Escaner && app.escaner.en_curso() {
+        vec![
+            ("Esc", "cancelar el escaneo"),
+            ("?", "ayuda"),
+            ("q", "salir"),
+        ]
+    } else if app.seccion == Seccion::Escaner && app.foco == Foco::Contenido {
+        if app.escaner.resultado.is_some() {
+            vec![
+                (&flechas, "mover"),
+                ("Enter", "detalle"),
+                ("/", "filtrar"),
+                ("i m f n t p l", "ordenar"),
+                ("s", "escanear"),
+                ("Esc", "menú"),
+                ("?", "ayuda"),
+                ("q", "salir"),
+            ]
+        } else {
+            vec![
+                ("s", "escanear"),
+                ("d", "a fondo"),
+                ("v", "virtuales"),
+                ("Esc", "menú"),
+                ("?", "ayuda"),
+                ("q", "salir"),
+            ]
+        }
+    } else if app.foco == Foco::Menu && app.seccion == Seccion::Escaner {
+        vec![
+            (&flechas, "sección"),
+            ("Enter", "entrar"),
+            ("s", "escanear"),
+            ("d", "a fondo"),
+            ("e", "exportar"),
+            ("?", "ayuda"),
+            ("q", "salir"),
+        ]
     } else if app.foco == Foco::Menu {
         vec![
             (&flechas, "sección"),
@@ -372,7 +414,7 @@ fn dibujar_ayuda(frame: &mut Frame, area: Rect) {
     let moverse = format!("{} {}  j k", s.arriba, s.abajo);
     let entrar = format!("Enter  {}", s.derecha);
     let volver = format!("Esc  {}", s.izquierda);
-    let atajos: [(&str, &str); 18] = [
+    let atajos: [(&str, &str); 21] = [
         (&moverse, "Moverse por el menú o desplazar el contenido"),
         (&entrar, "Entrar en el contenido de la sección"),
         (&volver, "Volver al menú"),
@@ -397,17 +439,26 @@ fn dibujar_ayuda(frame: &mut Frame, area: Rect) {
             "Procesos: finalizar el seleccionado (pide confirmación)",
         ),
         ("/", "Software: buscar por programa o editor"),
+        (
+            "s  d",
+            "Escáner: escanear la red (d: a fondo); pide confirmación",
+        ),
+        ("v", "Escáner: incluir o no las redes virtuales y de VPN"),
+        (
+            "i m f n t p l",
+            "Escáner: ordenar por IP, MAC, fabricante, nombre, tipo, etc.",
+        ),
     ];
     let lineas: Vec<Line> = atajos
         .iter()
         .map(|(tecla, accion)| {
             Line::from(vec![
-                Span::styled(format!(" {tecla:<11}"), tema::titulo()),
+                Span::styled(format!(" {tecla:<14}"), tema::titulo()),
                 Span::raw(format!("{accion} ")),
             ])
         })
         .collect();
-    let zona = centrado(area, 72, lineas.len() as u16 + 2);
+    let zona = centrado(area, 76, lineas.len() as u16 + 2);
     frame.render_widget(Clear, zona);
     frame.render_widget(
         Paragraph::new(lineas).block(
@@ -1302,6 +1353,189 @@ mod tests {
     }
 
     #[test]
+    fn el_escaner_explica_que_hara_y_sobre_que_red() {
+        let (mut app, _rx) = crate::app::pruebas::app_con_red_simulada();
+        let texto = pintar(&mut app, 140, 40);
+        for esperado in [
+            "Es de solo lectura",
+            "Úsalo solo en redes propias o en las que tengas autorización.",
+            "Redes            192.168.1.0/24",
+            "Direcciones      254",
+            "No se escanean   WireGuard Tunnel (virtuales o VPN)",
+            "Redes virtuales  excluidas",
+            "s escanear",
+            "d a fondo",
+            "v virtuales",
+        ] {
+            assert!(texto.contains(esperado), "falta «{esperado}» en:\n{texto}");
+        }
+        // Nada de esto es un escaneo: no hay tabla ni resultado.
+        assert!(!texto.contains("dispositivos en"), "{texto}");
+    }
+
+    #[test]
+    fn la_confirmacion_del_escaneo_dice_cuanto_y_pide_una_s() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let (mut app, _rx) = crate::app::pruebas::app_con_red_simulada();
+        app.tecla(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+        let texto = pintar(&mut app, 140, 40);
+        for esperado in [
+            "Escanear la red local",
+            "Se van a comprobar 254 direcciones de 192.168.1.0/24",
+            "Es de solo lectura.",
+            "Modo a fondo",
+            "Hazlo solo en una red propia o en la que tengas autorización.",
+            "s sí, escanear    n no, cancelar",
+        ] {
+            assert!(texto.contains(esperado), "falta «{esperado}» en:\n{texto}");
+        }
+        // Por encima del límite, tras el primer «sí» llega la segunda pregunta.
+        app.tecla(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
+        app.opciones_escaner.limite_direcciones = 100;
+        app.tecla(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+        app.tecla(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+        let texto = pintar(&mut app, 140, 40);
+        assert!(
+            texto.contains("Son 254 direcciones, más del límite de 100."),
+            "{texto}"
+        );
+        assert!(
+            texto.contains("¿Seguro que quieres escanearlas todas?"),
+            "{texto}"
+        );
+        assert!(!app.escaner.en_curso());
+    }
+
+    #[test]
+    fn el_progreso_del_escaneo_se_ve_y_se_puede_cancelar() {
+        use crate::escaner::Estado;
+        use jomar_core::escaner::motor::{Fase, Progreso};
+
+        let (mut app, _rx) = crate::app::pruebas::app_con_red_simulada();
+        app.escaner.estado = Estado::EnCurso {
+            progreso: Some(Progreso {
+                fase: Fase::Descubrir,
+                hechas: 127,
+                total: 254,
+                encontrados: 3,
+            }),
+            cancelando: false,
+        };
+        let texto = pintar(&mut app, 140, 40);
+        for esperado in [
+            "Buscando dispositivos",
+            "▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄  127 de 254",
+            "Encontrados      3 dispositivos",
+            "Esc  cancelar",
+            "Esc cancelar el escaneo",
+        ] {
+            assert!(texto.contains(esperado), "falta «{esperado}» en:\n{texto}");
+        }
+        app.escaner.estado = Estado::EnCurso {
+            progreso: None,
+            cancelando: true,
+        };
+        let texto = pintar(&mut app, 140, 40);
+        assert!(
+            texto.contains("Preparando") && texto.contains("Cancelando"),
+            "{texto}"
+        );
+    }
+
+    #[test]
+    fn el_resultado_del_escaneo_muestra_resumen_alertas_y_tabla() {
+        let (mut app, _rx) = crate::app::pruebas::app_escaneada();
+        let texto = pintar(&mut app, 160, 40);
+        for esperado in [
+            "5 dispositivos en",
+            "192.168.1.0/24",
+            "1 router o equipo de red, 1 PC Windows, 1 impresora, 1 móvil o tableta, 1 desconocido",
+            "‼ SMB 1 activado (protocolo obsoleto e inseguro) en: 192.168.1.20 (PUESTO-07)",
+            "! Escritorio remoto (RDP, 3389) accesible desde la red en: 192.168.1.20 (PUESTO-07)",
+            "! Carpetas compartidas (SMB, 445) accesible desde la red en: 192.168.1.20 (PUESTO-07)",
+            "! Impresora 192.168.1.50 (Etiquetas): Tóner negro al 7 %",
+            "5 de 5 dispositivos",
+            "IP ▲",
+            "192.168.1.1",
+            "00:00:0C:00:00:01",
+            "router.lan",
+            "PUESTO-07",
+            "135 139 445 3389",
+            "MAC aleatoria",
+            "(este equipo)",
+            "Etiquetas",
+            "80 631 9100",
+        ] {
+            assert!(texto.contains(esperado), "falta «{esperado}» en:\n{texto}");
+        }
+        // El pie (sin el aviso de «escaneo terminado») ofrece las teclas de
+        // la tabla.
+        let (mut sin_aviso, _rx) = crate::app::pruebas::app_con_red_simulada();
+        sin_aviso.escaner = crate::escaner::pruebas::vista_escaneada();
+        let pie = pintar(&mut sin_aviso, 160, 40);
+        let pie = pie.lines().last().expect("pie");
+        for esperado in [
+            "Enter detalle",
+            "/ filtrar",
+            "i m f n t p l ordenar",
+            "s escanear",
+        ] {
+            assert!(pie.contains(esperado), "falta «{esperado}» en: {pie}");
+        }
+
+        // Con filtro solo quedan las filas que coinciden.
+        app.escaner.filtro = "impresora".into();
+        let texto = pintar(&mut app, 160, 40);
+        assert!(texto.contains("1 de 5 dispositivos"), "{texto}");
+        assert!(
+            texto.contains("Etiquetas") && !texto.contains("router.lan"),
+            "{texto}"
+        );
+    }
+
+    #[test]
+    fn el_detalle_muestra_consumibles_recursos_y_smb1() {
+        let (mut app, _rx) = crate::app::pruebas::app_escaneada();
+        app.escaner.detalle = true;
+        // La impresora es la última por dirección.
+        app.escaner.indice = 4;
+        let texto = pintar(&mut app, 160, 44);
+        for esperado in [
+            "192.168.1.50  impresora",
+            "00:80:77:00:00:32 · ",
+            "no está en la lista de conocidos",
+            "Puertos abiertos 80, 631, 9100",
+            "Brother HL-L2350DW · serie E78098K1N123456 · por SNMP",
+            "Tóner negro",
+            " 7 %",
+            "Tambor",
+            " 64 %",
+        ] {
+            assert!(texto.contains(esperado), "falta «{esperado}» en:\n{texto}");
+        }
+        // El PC: nombres, carpetas compartidas y SMB 1.
+        app.escaner.indice = 1;
+        let texto = pintar(&mut app, 160, 44);
+        for esperado in [
+            "192.168.1.20  PC Windows",
+            "NetBIOS PUESTO-07 (grupo JOMAR)",
+            "SMB 1            activado (protocolo obsoleto e inseguro)",
+            "Compartidos      Datos (Carpeta común)",
+        ] {
+            assert!(texto.contains(esperado), "falta «{esperado}» en:\n{texto}");
+        }
+        // El móvil: MAC aleatoria, sin fabricante.
+        app.escaner.indice = 2;
+        let texto = pintar(&mut app, 160, 44);
+        assert!(
+            texto.contains("(aleatoria: no identifica al fabricante)"),
+            "{texto}"
+        );
+        assert!(texto.contains("ninguno de los probados"), "{texto}");
+    }
+
+    #[test]
     fn discos_muestra_la_salud_fisica_y_la_fiabilidad() {
         let texto = seccion_de_ejemplo(Seccion::Discos);
         for esperado in [
@@ -1410,6 +1644,18 @@ mod tests {
             vistas.push((seccion, pintar(&mut app, 140, 90)));
         }
         vistas.push((app.seccion, pintar(&mut app, 40, 10)));
+        // El escáner: resultado, detalle de cada dispositivo y confirmación.
+        let (mut app, _rx) = crate::app::pruebas::app_escaneada();
+        app.escaner.detalle = true;
+        for indice in 0..5 {
+            app.escaner.indice = indice;
+            vistas.push((app.seccion, pintar(&mut app, 140, 50)));
+        }
+        app.tecla(ratatui::crossterm::event::KeyEvent::new(
+            ratatui::crossterm::event::KeyCode::Char('s'),
+            ratatui::crossterm::event::KeyModifiers::NONE,
+        ));
+        vistas.push((app.seccion, pintar(&mut app, 140, 50)));
         simbolos::forzar(&simbolos::COMPLETO);
 
         for (seccion, texto) in vistas {

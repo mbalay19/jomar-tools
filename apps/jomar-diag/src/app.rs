@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use jomar_core::alerts::UMBRAL_CPU_PCT;
 use jomar_core::error::ErrorSonda;
+use jomar_core::escaner::Opciones as OpcionesEscaner;
 use jomar_core::format;
 use jomar_core::informe::{ErrorInforme, Escrito};
 use jomar_core::pool::{Estado, Pool};
@@ -18,6 +19,7 @@ use jomar_core::{diagnostico, sistema};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::widgets::TableState;
 
+use crate::escaner::Vista as VistaEscaner;
 use crate::informe::{self, Formatos};
 use crate::live::{INTERVALO, Instantanea, Mensaje, Peticion, Proceso};
 use crate::sondas::{self, Datos, Sonda};
@@ -44,6 +46,7 @@ pub enum Seccion {
     Discos,
     Procesos,
     Red,
+    Escaner,
     Dominio,
     Usuarios,
     Seguridad,
@@ -55,13 +58,14 @@ pub enum Seccion {
 }
 
 impl Seccion {
-    pub const TODAS: [Seccion; 14] = [
+    pub const TODAS: [Seccion; 15] = [
         Seccion::Resumen,
         Seccion::Cpu,
         Seccion::Memoria,
         Seccion::Discos,
         Seccion::Procesos,
         Seccion::Red,
+        Seccion::Escaner,
         Seccion::Dominio,
         Seccion::Usuarios,
         Seccion::Seguridad,
@@ -84,6 +88,7 @@ impl Seccion {
             Seccion::Discos => "Discos",
             Seccion::Procesos => "Procesos",
             Seccion::Red => "Red",
+            Seccion::Escaner => "Escáner de red",
             Seccion::Dominio => "Dominio / Entra ID",
             Seccion::Usuarios => "Usuarios",
             Seccion::Seguridad => "Seguridad",
@@ -219,6 +224,10 @@ pub struct App {
     /// Función que reabre la herramienta en Windows Terminal; campo por el
     /// mismo motivo que `relanzar`.
     pub(crate) abrir_wt: fn(&[String]) -> Result<(), ErrorSonda>,
+    /// Sección «Escáner de red».
+    pub escaner: VistaEscaner,
+    /// Opciones del escáner tomadas de la configuración.
+    pub opciones_escaner: OpcionesEscaner,
     pub exportacion: Exportacion,
     /// Carpetas donde guardar el informe, por orden de preferencia.
     pub destinos: Vec<PathBuf>,
@@ -272,6 +281,8 @@ impl App {
             relanzar: sistema::relanzar_elevado,
             ofrecer_wt: false,
             abrir_wt: sistema::abrir_en_windows_terminal,
+            escaner: VistaEscaner::nueva(),
+            opciones_escaner: OpcionesEscaner::default(),
             exportacion: Exportacion::Inactiva,
             destinos: Vec::new(),
             exportando_desde: None,
@@ -332,7 +343,9 @@ impl App {
     /// Se está escribiendo en un cuadro de filtro o de búsqueda: las
     /// teclas son texto y no atajos.
     pub fn editando_filtro(&self) -> bool {
-        self.procesos.editando_filtro || self.software.editando_filtro
+        self.procesos.editando_filtro
+            || self.software.editando_filtro
+            || self.escaner.editando_filtro
     }
 
     /// Identificadores de todas las sondas, en su orden de lanzamiento.
@@ -391,6 +404,23 @@ impl App {
     /// Avanza la exportación en curso. Se llama en cada vuelta del bucle
     /// de la interfaz.
     pub fn tic(&mut self) {
+        if self.escaner.avanzar()
+            && let Some(escaneo) = &self.escaner.resultado
+        {
+            let resumen = if escaneo.cancelado {
+                format!(
+                    "Escaneo cancelado: {} dispositivos hasta ese momento",
+                    escaneo.dispositivos.len()
+                )
+            } else {
+                format!(
+                    "Escaneo terminado: {} dispositivos",
+                    escaneo.dispositivos.len()
+                )
+            };
+            diagnostico::anotar(format!("escáner: {resumen}"));
+            self.avisar(resumen);
+        }
         match self.exportacion {
             Exportacion::Recogiendo => {
                 let agotado = self
@@ -645,6 +675,12 @@ impl App {
             self.tecla_filtro(tecla.code);
         } else if self.software.editando_filtro {
             self.tecla_busqueda(tecla.code);
+        } else if self.escaner.confirmando() {
+            self.tecla_confirmar_escaneo(tecla.code);
+        } else if self.escaner.editando_filtro {
+            self.escaner.tecla_filtro(tecla.code);
+        } else if self.seccion == Seccion::Escaner && self.tecla_escaner(tecla.code) {
+            // La sección ya ha atendido la tecla.
         } else if !self.tecla_global(tecla.code) {
             match self.foco {
                 Foco::Menu => self.tecla_menu(tecla.code),
@@ -704,6 +740,68 @@ impl App {
         }
         // La lista cambia entera: se vuelve a enseñar desde arriba.
         self.desplazamiento[Seccion::Software.indice()] = 0;
+    }
+
+    /// Respuesta a la pregunta previa al escaneo. Solo «s» lo autoriza:
+    /// Enter no, para que no se lance por inercia.
+    fn tecla_confirmar_escaneo(&mut self, codigo: KeyCode) {
+        match codigo {
+            KeyCode::Char('s' | 'S') => {
+                self.escaner.confirmar(&self.opciones_escaner);
+                if self.escaner.en_curso() {
+                    diagnostico::anotar("escáner: escaneo confirmado y en marcha");
+                }
+            }
+            KeyCode::Char('n' | 'N') | KeyCode::Esc => self.escaner.rechazar(),
+            _ => {}
+        }
+    }
+
+    /// Prepara un escaneo de la red; lo siguiente es la confirmación.
+    fn pedir_escaneo(&mut self, profundo: bool) {
+        let Some(datos) = self.datos(sondas::id::CONFIG_RED) else {
+            self.avisar("Aún no se conoce la configuración de red: espera un momento o pulsa r");
+            return;
+        };
+        let Datos::ConfigRed(adaptadores) = datos.as_ref() else {
+            return;
+        };
+        if let Err(motivo) = self
+            .escaner
+            .pedir(adaptadores, &self.opciones_escaner, profundo)
+        {
+            self.avisar(motivo);
+        }
+    }
+
+    /// Teclas propias de la sección «Escáner de red». Devuelve `true` si
+    /// consumió la tecla.
+    fn tecla_escaner(&mut self, codigo: KeyCode) -> bool {
+        if self.escaner.en_curso() {
+            // Mientras escanea, Esc cancela en lugar de volver al menú.
+            if codigo == KeyCode::Esc {
+                self.escaner.cancelar();
+                return true;
+            }
+            return matches!(codigo, KeyCode::Char('s' | 'd' | 'v'));
+        }
+        match codigo {
+            KeyCode::Char('s') => self.pedir_escaneo(false),
+            KeyCode::Char('d') => self.pedir_escaneo(true),
+            KeyCode::Char('v') => {
+                self.escaner.incluir_virtuales = !self.escaner.incluir_virtuales;
+                self.avisar(if self.escaner.incluir_virtuales {
+                    "El próximo escaneo incluirá las redes virtuales y de VPN"
+                } else {
+                    "El próximo escaneo no incluirá las redes virtuales ni de VPN"
+                });
+            }
+            // El resto solo vale con el foco en la tabla.
+            _ if self.foco != Foco::Contenido => return false,
+            KeyCode::Esc if self.escaner.detalle => self.escaner.detalle = false,
+            _ => return self.escaner.tecla_tabla(codigo),
+        }
+        true
     }
 
     /// Atajos que valen en cualquier foco. Devuelve `true` si consumió la tecla.
@@ -1646,6 +1744,43 @@ pub(crate) mod pruebas {
         }
     }
 
+    /// Aplicación de ejemplo conectada a la red simulada del escáner, con
+    /// la sección abierta y sin haber escaneado todavía.
+    pub(crate) fn app_con_red_simulada() -> (App, Receiver<Peticion>) {
+        let mut sondas = sondas_de_ejemplo();
+        sondas.retain(|s| s.id() != id::CONFIG_RED);
+        sondas.push(fija(
+            id::CONFIG_RED,
+            Datos::ConfigRed(crate::escaner::pruebas::adaptadores()),
+        ));
+        let (mut app, rx) = app_con_sondas(sondas);
+        app.lanzar_sondas();
+        assert!(app.esperar_sondas(Duration::from_secs(10)));
+        app.escaner.red = Arc::new(crate::escaner::pruebas::RedDePrueba::default());
+        app.seccion = Seccion::Escaner;
+        app.foco = Foco::Contenido;
+        (app, rx)
+    }
+
+    /// Hace avanzar la aplicación hasta que termina el escaneo en curso.
+    pub(crate) fn esperar_escaneo(app: &mut App) {
+        let limite = Instant::now() + Duration::from_secs(30);
+        while app.escaner.en_curso() {
+            assert!(Instant::now() < limite, "el escaneo no termina");
+            app.tic();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// La misma aplicación con un escaneo ya terminado.
+    pub(crate) fn app_escaneada() -> (App, Receiver<Peticion>) {
+        let (mut app, rx) = app_con_red_simulada();
+        pulsar(&mut app, KeyCode::Char('s'));
+        pulsar(&mut app, KeyCode::Char('s'));
+        esperar_escaneo(&mut app);
+        (app, rx)
+    }
+
     fn pulsar(app: &mut App, codigo: KeyCode) {
         app.tecla(KeyEvent::new(codigo, KeyModifiers::NONE));
     }
@@ -1946,6 +2081,134 @@ pub(crate) mod pruebas {
         app.abrir_carpeta = fallar;
         pulsar(&mut app, KeyCode::Char('o'));
         assert!(app.aviso().is_some_and(|a| a.contains("sin Explorador")));
+    }
+
+    #[test]
+    fn el_escaneo_no_arranca_sin_un_si_explicito() {
+        let (mut app, _rx) = app_con_red_simulada();
+        assert!(!app.escaner.confirmando() && app.escaner.resultado.is_none());
+        pulsar(&mut app, KeyCode::Char('s'));
+        assert!(app.escaner.confirmando());
+        // Ni Enter ni otras teclas valen como «sí», y «q» no cierra.
+        for tecla in [KeyCode::Enter, KeyCode::Char('x'), KeyCode::Char('q')] {
+            pulsar(&mut app, tecla);
+            assert!(app.escaner.confirmando() && !app.escaner.en_curso());
+            assert!(!app.salir);
+        }
+        // Con «n» se descarta sin escanear nada.
+        pulsar(&mut app, KeyCode::Char('n'));
+        assert!(!app.escaner.confirmando() && !app.escaner.en_curso());
+        app.tic();
+        assert!(app.escaner.resultado.is_none());
+        // Esc también es un «no».
+        pulsar(&mut app, KeyCode::Char('d'));
+        assert!(app.escaner.confirmando());
+        pulsar(&mut app, KeyCode::Esc);
+        assert!(!app.escaner.confirmando());
+        // Tras el «no», Esc vuelve a ser «volver al menú».
+        assert_eq!(app.foco, Foco::Contenido);
+
+        // Con «s» y «s» se escanea, y se avisa al terminar.
+        pulsar(&mut app, KeyCode::Char('s'));
+        pulsar(&mut app, KeyCode::Char('s'));
+        assert!(app.escaner.en_curso());
+        esperar_escaneo(&mut app);
+        assert_eq!(
+            app.escaner.resultado.as_ref().map(|r| r.dispositivos.len()),
+            Some(5)
+        );
+        assert_eq!(app.aviso(), Some("Escaneo terminado: 5 dispositivos"));
+    }
+
+    #[test]
+    fn la_tecla_s_solo_escanea_en_su_seccion_y_tambien_desde_el_menu() {
+        let (mut app, _rx) = app_con_red_simulada();
+        app.seccion = Seccion::Red;
+        pulsar(&mut app, KeyCode::Char('s'));
+        assert!(!app.escaner.confirmando());
+        // Desde el menú, con la sección resaltada, también vale.
+        app.seccion = Seccion::Escaner;
+        app.foco = Foco::Menu;
+        pulsar(&mut app, KeyCode::Char('s'));
+        assert!(app.escaner.confirmando());
+        pulsar(&mut app, KeyCode::Char('n'));
+        // «v» cambia si se incluyen las redes virtuales.
+        pulsar(&mut app, KeyCode::Char('v'));
+        assert!(app.escaner.incluir_virtuales);
+        assert!(
+            app.aviso()
+                .is_some_and(|a| a.contains("incluirá las redes virtuales"))
+        );
+        pulsar(&mut app, KeyCode::Char('s'));
+        assert!(matches!(
+            &app.escaner.estado,
+            crate::escaner::Estado::Confirmando { plan, .. } if plan.total == 508
+        ));
+    }
+
+    #[test]
+    fn sin_configuracion_de_red_no_se_puede_escanear() {
+        let (mut app, _rx) = app_con_datos();
+        app.seccion = Seccion::Escaner;
+        pulsar(&mut app, KeyCode::Char('s'));
+        assert!(!app.escaner.confirmando());
+        assert!(
+            app.aviso()
+                .is_some_and(|a| a.contains("configuración de red"))
+        );
+    }
+
+    #[test]
+    fn esc_cancela_el_escaneo_sin_salir_de_la_seccion() {
+        let (mut app, _rx) = app_con_red_simulada();
+        app.escaner.red = Arc::new(crate::escaner::pruebas::RedDePrueba {
+            retardo: Duration::from_millis(20),
+        });
+        app.opciones_escaner.paralelismo = 4;
+        pulsar(&mut app, KeyCode::Char('s'));
+        pulsar(&mut app, KeyCode::Char('s'));
+        std::thread::sleep(Duration::from_millis(80));
+        app.tic();
+        pulsar(&mut app, KeyCode::Esc);
+        // Sigue en la tabla: Esc ha cancelado, no ha vuelto al menú.
+        assert_eq!(app.foco, Foco::Contenido);
+        esperar_escaneo(&mut app);
+        assert!(app.escaner.resultado.as_ref().is_some_and(|r| r.cancelado));
+        assert!(
+            app.aviso()
+                .is_some_and(|a| a.starts_with("Escaneo cancelado"))
+        );
+    }
+
+    #[test]
+    fn la_tabla_del_escaner_se_maneja_con_el_teclado() {
+        let (mut app, _rx) = app_escaneada();
+        pulsar(&mut app, KeyCode::Down);
+        assert_eq!(app.escaner.indice, 1);
+        // Enter abre el detalle; el primer Esc lo cierra y el segundo vuelve
+        // al menú.
+        pulsar(&mut app, KeyCode::Enter);
+        assert!(app.escaner.detalle);
+        pulsar(&mut app, KeyCode::Esc);
+        assert!(!app.escaner.detalle);
+        assert_eq!(app.foco, Foco::Contenido);
+        pulsar(&mut app, KeyCode::Esc);
+        assert_eq!(app.foco, Foco::Menu);
+        // En el menú, las letras de ordenar no tocan la tabla.
+        pulsar(&mut app, KeyCode::Char('t'));
+        assert_eq!(app.escaner.orden, crate::escaner::Orden::Ip);
+        pulsar(&mut app, KeyCode::Enter);
+        pulsar(&mut app, KeyCode::Char('t'));
+        assert_eq!(app.escaner.orden, crate::escaner::Orden::Tipo);
+        // El filtro captura las letras de los atajos.
+        pulsar(&mut app, KeyCode::Char('/'));
+        for letra in "sq".chars() {
+            pulsar(&mut app, KeyCode::Char(letra));
+        }
+        assert_eq!(app.escaner.filtro, "sq");
+        assert!(!app.salir && !app.escaner.confirmando());
+        pulsar(&mut app, KeyCode::Esc);
+        assert!(app.escaner.filtro.is_empty());
     }
 
     #[test]

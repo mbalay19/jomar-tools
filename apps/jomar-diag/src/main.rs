@@ -3,6 +3,7 @@
 mod app;
 mod cli;
 mod config;
+mod escaner;
 mod informe;
 mod live;
 mod sondas;
@@ -164,6 +165,7 @@ fn preparar() -> Result<(App, Receiver<Mensaje>)> {
         && !sistema::en_windows_terminal()
         && sistema::ruta_windows_terminal().is_some();
     app.destinos = informe::destinos_por_defecto();
+    app.opciones_escaner = configuracion.escaner;
     app.lanzar_sondas();
     Ok((app, mensajes))
 }

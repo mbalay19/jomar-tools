@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use jomar_core::config::{self, ErrorConfig};
+use jomar_core::escaner::Opciones as Escaner;
 use serde::Deserialize;
 
 pub const NOMBRE_FICHERO: &str = "jomar-diag.toml";
@@ -13,6 +14,8 @@ pub const NOMBRE_FICHERO: &str = "jomar-diag.toml";
 #[serde(default)]
 pub struct Config {
     pub conectividad: Conectividad,
+    /// Escáner de la red local.
+    pub escaner: Escaner,
 }
 
 /// Prueba de conectividad TCP de la sección Red.
@@ -97,6 +100,55 @@ mod tests {
         assert_eq!(config.conectividad.hosts, ["intranet:8443"]);
         assert_eq!(config.conectividad.puerto, 443);
         assert_eq!(config.conectividad.tiempo_espera_ms, 3_000);
+    }
+
+    #[test]
+    fn opciones_del_escaner() {
+        // Sin sección, todo por defecto.
+        let config: Config = toml::from_str("").expect("TOML válido");
+        assert_eq!(config.escaner, Escaner::default());
+        assert_eq!(config.escaner.comunidad_snmp, "public");
+        assert!(config.escaner.conocidos.is_empty());
+
+        let config: Config = toml::from_str(
+            r#"
+            [escaner]
+            subredes_extra = ["10.0.5.0/24"]
+            excluir = ["192.168.1.200"]
+            incluir_virtuales = true
+            puertos = [80, 443, 9100]
+            tiempo_ping_ms = 500
+            tiempo_puerto_ms = 250
+            comunidad_snmp = "jomar-lectura"
+            recursos_administrativos = true
+            limite_direcciones = 512
+
+            [[escaner.conocidos]]
+            mac = "00:80:77:11:22:33"
+            nombre = "Etiquetadora"
+            ubicacion = "Almacén"
+
+            [[escaner.conocidos]]
+            mac = "a8-41-f4-09-81-3e"
+            nombre = "Portátil de sistemas"
+            "#,
+        )
+        .expect("TOML válido");
+        let e = &config.escaner;
+        assert_eq!(e.subredes_extra, ["10.0.5.0/24"]);
+        assert_eq!(e.excluir, ["192.168.1.200"]);
+        assert!(e.incluir_virtuales && e.recursos_administrativos);
+        assert_eq!(e.puertos, [80, 443, 9100]);
+        assert_eq!((e.tiempo_ping_ms, e.tiempo_puerto_ms), (500, 250));
+        assert_eq!(e.comunidad_snmp, "jomar-lectura");
+        assert_eq!(e.limite_direcciones, 512);
+        // Lo que no se indica conserva su valor por defecto.
+        assert_eq!(e.paralelismo, 64);
+        assert_eq!(e.conocidos.len(), 2);
+        assert_eq!(e.conocidos[0].ubicacion, "Almacén");
+        assert_eq!(e.conocidos[1].ubicacion, "");
+        // La conectividad no se ve afectada.
+        assert_eq!(config.conectividad, Conectividad::default());
     }
 
     #[test]

@@ -3,6 +3,7 @@
 pub mod cpu;
 pub mod discos;
 pub mod dominio;
+pub mod escaner;
 pub mod eventos;
 pub mod exportar;
 pub mod hardware;

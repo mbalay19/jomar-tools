@@ -276,6 +276,8 @@ pub fn de_seccion(seccion: Seccion) -> &'static [&'static str] {
             id::CONFIG_RED,
         ],
         Seccion::Discos => &[id::DISCOS_FISICOS, id::FIABILIDAD_DISCOS],
+        // El alcance del escáner sale de la configuración IP.
+        Seccion::Escaner => &[id::CONFIG_RED],
         Seccion::Red => &[
             id::CONECTIVIDAD,
             id::CONFIG_RED,

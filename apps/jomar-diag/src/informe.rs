@@ -531,7 +531,7 @@ pub fn texto(app: &mut App, informe: &Informe, ahora: DateTime<Local>) -> String
     cabecera(informe, ahora, &mut lineas);
     alertas(informe, &mut lineas);
     for s in Seccion::TODAS {
-        if s != Seccion::Exportar {
+        if s != Seccion::Exportar && s != Seccion::Escaner {
             seccion(app, s, &mut lineas);
         }
     }
@@ -770,14 +770,14 @@ mod tests {
             "4. DISCOS\n",
             "5. PROCESOS\n",
             "6. RED\n",
-            "7. DOMINIO / ENTRA ID\n",
-            "8. USUARIOS\n",
-            "9. SEGURIDAD\n",
+            "8. DOMINIO / ENTRA ID\n",
+            "9. USUARIOS\n",
+            "10. SEGURIDAD\n",
             "NOTA: informe generado sin administrador. En esta sección falta: BitLocker, TPM.",
-            "10. HARDWARE\n",
-            "11. SOFTWARE\n",
-            "12. SERVICIOS / INICIO\n",
-            "13. EVENTOS\n",
+            "11. HARDWARE\n",
+            "12. SOFTWARE\n",
+            "13. SERVICIOS / INICIO\n",
+            "14. EVENTOS\n",
             "ESTADO DE LAS SONDAS\n--------------------",
         ];
         let mut desde = 0;
@@ -788,7 +788,7 @@ mod tests {
             desde += posicion + hito.len();
         }
         // La sección Exportar no forma parte del informe.
-        assert!(!texto.contains("14. EXPORTAR"), "{texto}");
+        assert!(!texto.contains("15. EXPORTAR"), "{texto}");
         // La nota de administrador solo va en la sección afectada.
         assert_eq!(texto.matches("NOTA: informe generado sin").count(), 1);
         // Contenido de cada tipo de sección.
