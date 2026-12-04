@@ -4,14 +4,14 @@
 use core::ffi::c_void;
 use std::collections::{BTreeMap, HashMap};
 
+use windows::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, NO_ERROR};
 use windows::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, TCP_TABLE_OWNER_PID_LISTENER,
 };
 use windows::Win32::NetworkManagement::WNet::WNetGetConnectionW;
 use windows::Win32::NetworkManagement::WiFi::{
-    WLAN_CONNECTION_ATTRIBUTES, WLAN_INTERFACE_INFO, WLAN_INTERFACE_INFO_LIST, WlanCloseHandle,
-    WlanEnumInterfaces, WlanFreeMemory, WlanOpenHandle, WlanQueryInterface,
+    WLAN_CONNECTION_ATTRIBUTES, WLAN_INTERFACE_INFO, WLAN_INTERFACE_INFO_LIST,
     wlan_interface_state_connected, wlan_intf_opcode_current_connection,
 };
 use windows::Win32::Networking::WinHttp::{
@@ -19,6 +19,10 @@ use windows::Win32::Networking::WinHttp::{
     WinHttpGetIEProxyConfigForCurrentUser,
 };
 use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+use windows::Win32::System::LibraryLoader::{
+    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
+use windows::core::{GUID, PCSTR, s, w};
 use windows::core::{PCWSTR, PWSTR};
 
 use super::registro::{self, Raiz};
@@ -65,27 +69,123 @@ pub fn config_red() -> Result<Vec<ConfigRed>, ErrorSonda> {
         .collect())
 }
 
-/// Sesión abierta con el servicio de WLAN.
-struct Wlan(HANDLE);
+type FnAbrir = unsafe extern "system" fn(u32, *const c_void, *mut u32, *mut HANDLE) -> u32;
+type FnCerrar = unsafe extern "system" fn(HANDLE, *const c_void) -> u32;
+type FnEnumerar =
+    unsafe extern "system" fn(HANDLE, *const c_void, *mut *mut WLAN_INTERFACE_INFO_LIST) -> u32;
+type FnConsultar = unsafe extern "system" fn(
+    HANDLE,
+    *const GUID,
+    i32,
+    *const c_void,
+    *mut u32,
+    *mut *mut c_void,
+    *mut i32,
+) -> u32;
+type FnLiberar = unsafe extern "system" fn(*const c_void);
 
-impl Drop for Wlan {
+/// Funciones de `wlanapi.dll`, cargadas en el momento de usarlas.
+///
+/// No se enlazan de forma estática porque esa DLL no existe en todos los
+/// Windows (las ediciones Server no la traen si no se instala el servicio
+/// de LAN inalámbrica): con un enlace estático el ejecutable ni siquiera
+/// arrancaría en ellos.
+struct ApiWlan {
+    modulo: HMODULE,
+    abrir: FnAbrir,
+    cerrar: FnCerrar,
+    enumerar: FnEnumerar,
+    consultar: FnConsultar,
+    liberar: FnLiberar,
+}
+
+impl ApiWlan {
+    /// `None` si este Windows no tiene la API de WLAN.
+    fn cargar() -> Option<Self> {
+        // SAFETY: se carga una DLL del sistema por su nombre, buscándola
+        // solo en System32.
+        let modulo =
+            unsafe { LoadLibraryExW(w!("wlanapi.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
+                .ok()?;
+        let buscar = |nombre: PCSTR| {
+            // SAFETY: `modulo` es un módulo cargado y `nombre` una cadena
+            // terminada en nulo.
+            unsafe { GetProcAddress(modulo, nombre) }
+        };
+        let funciones = (|| {
+            Some((
+                buscar(s!("WlanOpenHandle"))?,
+                buscar(s!("WlanCloseHandle"))?,
+                buscar(s!("WlanEnumInterfaces"))?,
+                buscar(s!("WlanQueryInterface"))?,
+                buscar(s!("WlanFreeMemory"))?,
+            ))
+        })();
+        let Some((abrir, cerrar, enumerar, consultar, liberar)) = funciones else {
+            // SAFETY: el módulo se acaba de cargar y no se ha usado.
+            unsafe {
+                let _ = FreeLibrary(modulo);
+            }
+            return None;
+        };
+        // SAFETY: cada puntero es la función exportada con ese nombre, cuya
+        // firma documentada es la del tipo al que se convierte.
+        unsafe {
+            Some(Self {
+                modulo,
+                abrir: std::mem::transmute::<unsafe extern "system" fn() -> isize, FnAbrir>(abrir),
+                cerrar: std::mem::transmute::<unsafe extern "system" fn() -> isize, FnCerrar>(
+                    cerrar,
+                ),
+                enumerar: std::mem::transmute::<unsafe extern "system" fn() -> isize, FnEnumerar>(
+                    enumerar,
+                ),
+                consultar: std::mem::transmute::<unsafe extern "system" fn() -> isize, FnConsultar>(
+                    consultar,
+                ),
+                liberar: std::mem::transmute::<unsafe extern "system" fn() -> isize, FnLiberar>(
+                    liberar,
+                ),
+            })
+        }
+    }
+}
+
+impl Drop for ApiWlan {
+    fn drop(&mut self) {
+        // SAFETY: el módulo lo cargó `cargar` y ya no queda ningún handle
+        // ni memoria de la API en uso (sus guardas toman prestada esta
+        // estructura, así que se sueltan antes).
+        unsafe {
+            let _ = FreeLibrary(self.modulo);
+        }
+    }
+}
+
+/// Sesión abierta con el servicio de WLAN.
+struct Wlan<'a> {
+    api: &'a ApiWlan,
+    handle: HANDLE,
+}
+
+impl Drop for Wlan<'_> {
     fn drop(&mut self) {
         // SAFETY: el handle lo abrió `WlanOpenHandle` y solo se cierra aquí.
         unsafe {
-            WlanCloseHandle(self.0, None);
+            (self.api.cerrar)(self.handle, std::ptr::null());
         }
     }
 }
 
 /// Memoria reservada por la API de WLAN.
-struct MemoriaWlan(*const c_void);
+struct MemoriaWlan<'a>(&'a ApiWlan, *const c_void);
 
-impl Drop for MemoriaWlan {
+impl Drop for MemoriaWlan<'_> {
     fn drop(&mut self) {
-        if !self.0.is_null() {
+        if !self.1.is_null() {
             // SAFETY: el puntero lo devolvió una función `Wlan…` y solo se
             // libera aquí, una vez.
-            unsafe { WlanFreeMemory(self.0) };
+            unsafe { (self.0.liberar)(self.1) };
         }
     }
 }
@@ -99,26 +199,36 @@ fn de_bufer(bufer: &[u16]) -> String {
 /// Adaptadores Wi-Fi y la red a la que está conectado cada uno. Una lista
 /// vacía significa que el equipo no tiene Wi-Fi.
 pub fn wifi() -> Result<Vec<Wifi>, ErrorSonda> {
+    let Some(api) = ApiWlan::cargar() else {
+        return Ok(Vec::new());
+    };
     let mut version = 0u32;
     let mut handle = HANDLE::default();
     // SAFETY: los dos punteros de salida son variables locales.
-    let codigo = unsafe { WlanOpenHandle(VERSION_WLAN, None, &raw mut version, &raw mut handle) };
+    let codigo = unsafe {
+        (api.abrir)(
+            VERSION_WLAN,
+            std::ptr::null(),
+            &raw mut version,
+            &raw mut handle,
+        )
+    };
     if codigo == SERVICIO_INACTIVO {
         return Ok(Vec::new());
     }
     if codigo != 0 {
         return Err(error_win32(codigo, "abrir el servicio de Wi-Fi"));
     }
-    let wlan = Wlan(handle);
+    let wlan = Wlan { api: &api, handle };
 
     let mut lista: *mut WLAN_INTERFACE_INFO_LIST = std::ptr::null_mut();
     // SAFETY: `lista` recibe un puntero reservado por la API, que se libera
     // al soltar la guarda.
-    let codigo = unsafe { WlanEnumInterfaces(wlan.0, None, &raw mut lista) };
+    let codigo = unsafe { (api.enumerar)(wlan.handle, std::ptr::null(), &raw mut lista) };
     if codigo != 0 {
         return Err(error_win32(codigo, "enumerar los adaptadores Wi-Fi"));
     }
-    let _guarda = MemoriaWlan(lista.cast());
+    let _guarda = MemoriaWlan(&api, lista.cast());
     if lista.is_null() {
         return Ok(Vec::new());
     }
@@ -152,23 +262,26 @@ pub fn wifi() -> Result<Vec<Wifi>, ErrorSonda> {
 }
 
 /// Datos de la red a la que está asociado un adaptador.
-fn conexion_actual(wlan: &Wlan, adaptador: &WLAN_INTERFACE_INFO) -> Result<ConexionWifi, String> {
+fn conexion_actual(
+    wlan: &Wlan<'_>,
+    adaptador: &WLAN_INTERFACE_INFO,
+) -> Result<ConexionWifi, String> {
     let mut tamano = 0u32;
     let mut datos: *mut c_void = std::ptr::null_mut();
     // SAFETY: el GUID pertenece a la lista aún viva y los punteros de
     // salida son variables locales.
     let codigo = unsafe {
-        WlanQueryInterface(
-            wlan.0,
+        (wlan.api.consultar)(
+            wlan.handle,
             &raw const adaptador.InterfaceGuid,
-            wlan_intf_opcode_current_connection,
-            None,
+            wlan_intf_opcode_current_connection.0,
+            std::ptr::null(),
             &raw mut tamano,
             &raw mut datos,
-            None,
+            std::ptr::null_mut(),
         )
     };
-    let _guarda = MemoriaWlan(datos);
+    let _guarda = MemoriaWlan(wlan.api, datos);
     if codigo == ACCESO_DENEGADO {
         // Desde Windows 11 24H2 el nombre de la red se considera un dato
         // de ubicación. No es cuestión de elevación.
